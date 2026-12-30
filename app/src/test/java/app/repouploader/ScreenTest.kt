@@ -132,6 +132,45 @@ class ScreenTest {
         shoot(m, "release-done")
     }
 
+    private fun touch(v: android.view.View, x: Float, fromY: Float, toY: Float) {
+        val down = android.os.SystemClock.uptimeMillis()
+        fun send(action: Int, y: Float, at: Long) {
+            val e = android.view.MotionEvent.obtain(down, at, action, x, y, 0)
+            e.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            v.dispatchTouchEvent(e)
+            e.recycle()
+        }
+        send(android.view.MotionEvent.ACTION_DOWN, fromY, down)
+        for (i in 1..20) send(android.view.MotionEvent.ACTION_MOVE, fromY + (toY - fromY) * i / 20, down + i * 16L)
+        send(android.view.MotionEvent.ACTION_UP, toY, down + 340)
+        idle()
+    }
+
+    @Test fun aLongReviewScrollsToTheEndBeforeItCanBeConfirmed() {
+        val m = model(true)
+        share(m, "app-1.0.apk", "x")
+        m.setTab(Mode.RELEASE); m.tag = "v1"; m.notes = (1..60).joinToString("\n") { "Change $it" }; idle()
+        m.reviewRelease(); idle()
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        activity.setContentView(ComposeView(activity).apply { setContent { AppTheme { Root(m) } } })
+        val v = activity.window.decorView
+        val b = Bitmap.createBitmap(1080, 2316, Bitmap.Config.ARGB_8888)
+        fun frame() { idle(); v.draw(Canvas(b)); idle() }
+        frame(); frame()
+        val button = v.height - 132f
+        fun tapButton() { touch(v, v.width / 2f, button, button); frame() }
+        tapButton()
+        assertTrue(fake.log.none { it.startsWith("POST") })
+        repeat(12) { touch(v, v.width / 2f, v.height * 0.65f, v.height * 0.3f); frame() }
+        v.draw(Canvas(b))
+        val dir = File(System.getProperty("renderDir") ?: "build/renders").apply { mkdirs() }
+        File(dir, "confirm-long-end.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        tapButton()
+        assertTrue("size ${v.width}x${v.height} pop ${m.pop} " + m.task, fake.log.any { it.startsWith("POST") })
+        controller.pause().stop().destroy()
+    }
+
     @Test fun newBlockedWordsDuringATokenRefreshStopTheBrowse() {
         val store = Store(app, Plain)
         store.session = Session("old", "r", 1, "me", 7, true)
