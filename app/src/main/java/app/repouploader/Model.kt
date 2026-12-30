@@ -90,6 +90,7 @@ class Model(
         private set
     private var approved: PublishPlan? = null
     private var runId = 0L
+    private var workflowAt: String? = null
     /** True when the current files arrived through Share. */
     var shared by mutableStateOf(false)
         private set
@@ -177,7 +178,10 @@ class Model(
                 val (name, text) = withContext(io) {
                     val name = displayName(uri)
                     val bytes = context.contentResolver.openInputStream(uri)!!.use { it.readLimited(512 * 1024) }
-                    name to String(bytes, Charsets.UTF_8)
+                    name to Charsets.UTF_8.newDecoder()
+                        .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                        .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
                 }
                 note = importList(text, name)
             } catch (e: Exception) { note = "That file could not be read." }
@@ -331,10 +335,12 @@ class Model(
         val r = repo ?: return
         folders = null
         val gh = api(generation)
+        val check = publisher(generation, session ?: return, blocked)
         browseJob?.cancel()
         browseJob = scope.launch {
             folders = try {
                 withContext(io) {
+                    check.check(listOf("Folder" to at), emptyList())
                     val raw = gh.find("/repos/${r.fullName}/contents/${GitHub.path(at)}?ref=${GitHub.seg(r.defaultBranch)}")
                     if (raw == null || !raw.startsWith("[")) emptyList() else {
                         val a = org.json.JSONArray(raw)
@@ -342,9 +348,13 @@ class Model(
                     }
                 }
             } catch (e: CancellationException) { throw e
-            } catch (e: Exception) { note = message(e); emptyList() }
+            } catch (e: BlockedFound) { note = "That folder name has a blocked word."; emptyList() }
+            catch (e: Exception) { note = message(e); emptyList() }
         }
     }
+
+    /** A typed folder stays on the phone until the preview has checked it. */
+    fun skipBrowse() { browseJob?.cancel(); folders = emptyList() }
 
     fun setTab(m: Mode) {
         if (busy) return
@@ -467,13 +477,14 @@ class Model(
     private fun run(block: (progress: (Step?, String) -> Unit) -> Pair<String, String>, link: String = "View on GitHub", after: () -> Unit = {}) {
         if (busy || staging) return
         val id = ++runId
+        val epoch = generation
         note = null
         existingRelease = null
         task = Task.Running(null, "Starting")
         scope.launch {
-            task = try {
+            val result = try {
                 val done = withContext(io) { block { s, m -> scope.launch { if (id == runId && task is Task.Running) task = Task.Running(s, m) } } }
-                after()
+                if (epoch == generation) after()
                 Task.Done(done.first, done.second, link)
             } catch (e: BlockedFound) {
                 hits = e.hits; checked = true
@@ -489,6 +500,7 @@ class Model(
             } catch (e: Exception) {
                 Task.Failed(message(e), null)
             }
+            if (epoch == generation) task = result
         }
     }
 
@@ -507,15 +519,6 @@ class Model(
         val chosen = files.toList()
         val (t, n, body) = Triple(tag, title, notes)
         run({ progress -> "Release published." to pub.release(r, t, n, body, chosen) { progress(null, it) } }) { tag = ""; title = ""; notes = "" }
-    }
-
-    fun attachToRelease() {
-        val r = repo ?: return
-        val account = session ?: return
-        val pub = publisher(generation, account, blocked)
-        val t = existingRelease ?: return
-        val chosen = files.toList()
-        run({ progress -> "Files added to $t." to pub.attach(r, t, chosen) { progress(null, it) } })
     }
 
     fun loadWorkflows() {
@@ -538,7 +541,8 @@ class Model(
         workflowJob?.cancel()
         workflowJob = scope.launch {
             try {
-                val list = withContext(io) { Workflows.load(gh, r, w) }
+                val (at, list) = withContext(io) { val head = Workflows.head(gh, r); head to Workflows.load(gh, r, w, head) }
+                workflowAt = at
                 if (list == null) workflowError = "This workflow has no manual run, so it cannot be started here."
                 else {
                     list.forEach { values[it.name] = it.default.ifEmpty { if (it.type == "boolean") "false" else if (it.type == "choice") it.options.firstOrNull().orEmpty() else "" } }
@@ -553,6 +557,7 @@ class Model(
         val r = repo ?: return
         val w = workflow ?: return
         val v = values.toMap()
+        val at = workflowAt ?: return
         val epoch = generation
         val account = session ?: return
         val pub = publisher(epoch, account, blocked)
@@ -560,6 +565,7 @@ class Model(
         run({ _ ->
             pub.check(v.entries.map { "Input ${it.key}" to it.value }, emptyList())
             gh.verifyRepo(r)
+            if (Workflows.head(gh, r) != at) throw Stop("The repository changed since you opened this workflow. Choose the workflow again.")
             Workflows.run(gh, r, w, v)
             "${w.name} started." to "https://github.com/${r.fullName}/actions/workflows/${GitHub.seg(w.path.substringAfterLast('/'))}"
         })

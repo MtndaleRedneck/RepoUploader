@@ -57,7 +57,7 @@ class CoreFlowTest {
             see("lines added")
             shot("1-preview")
             device.findObject(By.text("Open pull request")).click()
-            see("Checks passed. Merge it on GitHub")
+            see("The checks seen so far passed")
             shot("2-published")
         }
         assertFalse(fake.log.any { it.startsWith("PATCH") })

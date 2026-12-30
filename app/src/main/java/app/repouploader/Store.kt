@@ -73,7 +73,8 @@ class Store(context: Context, private val sealer: Sealer) {
 
     var blocked: BlockedSettings
         get() {
-            val raw = p.getString("blocked", null) ?: return BlockedSettings()
+            val raw = p.getString("blocked", null)
+                ?: return if (p.getBoolean("blockedOn", false)) BlockedSettings(on = true, ruleText = UNREADABLE) else BlockedSettings()
             // A list that can no longer be read must not silently switch the check off.
             val json = sealer.open(raw) ?: return BlockedSettings(on = p.getBoolean("blockedOn", false), ruleText = UNREADABLE)
             return try {

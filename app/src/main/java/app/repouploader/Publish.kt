@@ -83,18 +83,41 @@ class Publisher(
     private val now: () -> Long = System::currentTimeMillis,
     private val journal: PublishJournal? = null,
 ) {
-    private fun existing(repo: Repo, path: String, base: String): Existing? {
-        val raw = gh.find("/repos/${repo.fullName}/contents/${GitHub.path(path)}?ref=${GitHub.seg(base)}") ?: return null
-        if (raw.trimStart().startsWith("[")) throw Stop("$path is a folder in this repository.")
-        val o = JSONObject(raw)
-        if (o.optString("type") != "file") throw Stop("$path is not a regular file in this repository.")
-        val size = o.optLong("size")
+    private fun treeOf(repo: Repo, commit: String) =
+        gh.get("/repos/${repo.fullName}/git/commits/$commit").getJSONObject("tree").getString("sha")
+
+    /** The exact tree entry at [path], or null. Links, submodules and folders in the way are refused, never followed. */
+    private fun entry(repo: Repo, rootTree: String, path: String): JSONObject? {
+        var tree = rootTree
+        val parts = path.split('/')
+        for ((i, part) in parts.withIndex()) {
+            val o = gh.get("/repos/${repo.fullName}/git/trees/$tree")
+            val list = o.getJSONArray("tree")
+            val found = (0 until list.length()).map { list.getJSONObject(it) }.firstOrNull { it.getString("path") == part }
+            if (found == null) {
+                if (o.optBoolean("truncated")) throw Stop("A folder is too large to check safely. Make this change on GitHub.")
+                return null
+            }
+            val wanted = if (i == parts.lastIndex) found.getString("type") == "blob" && found.getString("mode") in setOf("100644", "100755")
+                else found.getString("type") == "tree"
+            if (!wanted) throw Stop("$path goes through a link, submodule or folder in this repository. Make this change on GitHub.")
+            if (i == parts.lastIndex) return found
+            tree = found.getString("sha")
+        }
+        return null
+    }
+
+    private fun existing(repo: Repo, rootTree: String, path: String): Existing? {
+        val e = entry(repo, rootTree, path) ?: return null
+        val sha = e.getString("sha")
+        val size = e.getLong("size")
         var text: String? = null
-        if (size <= MAX_TEXT_PREVIEW && o.optString("encoding") == "base64") {
-            val bytes = Base64.getMimeDecoder().decode(o.optString("content"))
+        if (size <= MAX_TEXT_PREVIEW) {
+            val o = gh.get("/repos/${repo.fullName}/git/blobs/$sha")
+            val bytes = Base64.getMimeDecoder().decode(o.getString("content"))
             if (!Blocked.isBinary(bytes)) text = String(bytes)
         }
-        return Existing(o.getString("sha"), size, text)
+        return Existing(sha, size, text)
     }
 
     /** Checks names, messages and contents. Throws [BlockedFound] when anything matches. */
@@ -122,25 +145,12 @@ class Publisher(
         if (e.code == 409 || e.code == 404) throw Stop("This repository has no files yet. Add a README on GitHub first.") else throw e
     }
 
-    /** Keeps the executable bit of a file that is being replaced. */
-    private fun modeOf(repo: Repo, rootTree: String, path: String): String {
-        var tree = rootTree
-        val parts = path.split('/')
-        for ((i, part) in parts.withIndex()) {
-            val list = gh.get("/repos/${repo.fullName}/git/trees/$tree").getJSONArray("tree")
-            val entry = (0 until list.length()).map { list.getJSONObject(it) }.firstOrNull { it.getString("path") == part } ?: break
-            if (i == parts.lastIndex) return if (entry.optString("mode") == "100755") "100755" else "100644"
-            tree = entry.getString("sha")
-        }
-        return "100644"
-    }
-
     private fun commit(repo: Repo, base: String, message: String, blobs: List<Pair<String, String>>): String {
         val r = "/repos/${repo.fullName}/git"
-        val baseTree = gh.get("$r/commits/$base").getJSONObject("tree").getString("sha")
+        val baseTree = treeOf(repo, base)
         val entries = JSONArray()
         blobs.forEach { (path, sha) ->
-            entries.put(JSONObject().put("path", path).put("mode", modeOf(repo, baseTree, path)).put("type", "blob").put("sha", sha))
+            entries.put(JSONObject().put("path", path).put("mode", entry(repo, baseTree, path)?.getString("mode") ?: "100644").put("type", "blob").put("sha", sha))
         }
         val tree = gh.obj("POST", "$r/trees", JSONObject().put("base_tree", baseTree).put("tree", entries)).getString("sha")
         if (tree == baseTree) throw Stop("Nothing to publish. The repository already has exactly this.")
@@ -163,7 +173,8 @@ class Publisher(
         val hashes = files.map { blobSha(it.file) }
         gh.verifyRepo(repo)
         val base = headOf(repo)
-        val planned = paths.mapIndexed { i, path -> PlannedFile(path, files[i], existing(repo, path, base), hashes[i]) }
+        val rootTree = treeOf(repo, base)
+        val planned = paths.mapIndexed { i, path -> PlannedFile(path, files[i], existing(repo, rootTree, path), hashes[i]) }
         return PublishPlan(repo, base, dir, planned, Paths.commitMessage(paths, planned.count { it.old != null }))
     }
 
@@ -172,7 +183,9 @@ class Publisher(
         val repo = plan.repo
         val r = "/repos/${repo.fullName}"
         if (plan.files.any { blobSha(it.picked.file) != it.blob }) throw Stop("A staged file changed. Choose it again.")
-        check(listOf("Folder" to plan.folder, "Commit message" to plan.message) + plan.files.map { "Path" to it.path }, plan.files.map { it.picked })
+        val paths = plan.files.map { it.path }
+        val messages = (0..paths.size).map { Paths.commitMessage(paths, it) }.distinct()
+        check(listOf("Folder" to plan.folder) + paths.map { "Path" to it } + messages.map { "Commit message" to it }, plan.files.map { it.picked })
         fun verifyBase(url: String? = null) {
             gh.verifyRepo(repo)
             if (headOf(repo) != plan.base) throw PreviewChanged(url)
@@ -228,7 +241,7 @@ class Publisher(
         waitForChecks(repo, head, url, progress)
         verifyBase(url)
         verifyPr(gh.get("$r/pulls/$number"))
-        return "Checks passed. Merge it on GitHub to publish." to url
+        return "The checks seen so far passed. Merge it on GitHub to publish." to url
     }
 
     /** Read all pages, refusing incomplete, capped, unscoped or inconsistent results. */
@@ -313,73 +326,51 @@ class Publisher(
             if (a.length() < 100) break
             if (page == 20) throw Stop("Could not confirm that the release tag is free.", listUrl)
         }
+        val tagRef = "$r/git/ref/tags/${GitHub.path(t)}"
+        fun tagCommit(): String? = gh.find(tagRef)?.let { JSONObject(it).getJSONObject("object").getString("sha") }
+        if (tagCommit() != null) throw Stop("The tag $t already exists. Use a new tag, or make this release on GitHub.", listUrl)
         val base = headOf(repo)
         progress("Creating the release")
         val id = try { gh.obj("POST", "$r/releases", JSONObject().put("tag_name", t).put("name", name)
             .put("body", notes).put("draft", true).put("target_commitish", base)).getLong("id") }
         catch (e: Exception) { throw Stop("Could not confirm whether GitHub created the draft. Check Releases before trying again.", listUrl) }
-        val url = listUrl
-        addAssets(repo, id, files, url, progress)
+        addAssets(repo, id, files, listUrl, progress)
         progress("Publishing")
         gh.verifyRepo(repo)
+        if (tagCommit() != null) throw Stop("The tag $t appeared while the files were uploading, so the release was left as a draft.", listUrl)
         try { gh.obj("PATCH", "$r/releases/$id", JSONObject().put("draft", false)) }
         catch (_: Exception) { /* Reconcile below; never delete a possibly published release. */ }
         val rel = try { gh.get("$r/releases/$id") } catch (_: Exception) { null }
-        if (rel?.optString("tag_name") == t && rel.has("draft") && !rel.getBoolean("draft"))
+        if (rel?.optString("tag_name") == t && rel.has("draft") && !rel.getBoolean("draft")) {
+            val at = try { tagCommit() } catch (_: Exception) { null }
+            if (at != base) throw Stop("The release is published, but its tag could not be matched to the expected commit. Check it on GitHub.", listUrl)
             return "https://github.com/${repo.fullName}/releases/tag/${GitHub.path(t)}"
+        }
         throw Stop("The files were uploaded, but publishing could not be confirmed. Check the release on GitHub before trying again.", listUrl)
-    }
-
-    fun attach(repo: Repo, tag: String, files: List<Picked>, progress: (String) -> Unit): String {
-        if (files.isEmpty()) throw Stop("Choose a file first.")
-        val t = tag.trim()
-        check(listOf("Tag" to t), files)
-        rejectDuplicateNames(files)
-        gh.verifyRepo(repo)
-        val rel = gh.get("/repos/${repo.fullName}/releases/tags/${GitHub.path(t)}")
-        if (rel.getString("tag_name") != t || rel.getBoolean("draft")) throw Stop("This release is no longer published under that tag.")
-        val url = "https://github.com/${repo.fullName}/releases/tag/${GitHub.path(t)}"
-        addAssets(repo, rel.getLong("id"), files, url, progress)
-        return url
     }
 
     private fun rejectDuplicateNames(files: List<Picked>) {
         if (files.map { it.name }.toSet().size != files.size) throw Stop("Two of the files have the same name.")
     }
 
+    /** Fills a draft. GitHub may rename files, so the draft is confirmed by size and checksum before it is published. */
     private fun addAssets(repo: Repo, id: Long, files: List<Picked>, url: String, progress: (String) -> Unit) {
         val path = "/repos/${repo.fullName}/releases/$id/assets"
-        fun list(): Map<String, JSONObject> {
-            val found = mutableMapOf<String, JSONObject>()
-            for (page in 1..20) {
-                val a = gh.getArray("$path?per_page=100&page=$page")
-                for (i in 0 until a.length()) { val o = a.getJSONObject(i); found[o.getString("name")] = o }
-                if (a.length() < 100) return found
-            }
-            throw Stop("Could not confirm all attached files.", url)
+        for (file in files) {
+            gh.verifyRepo(repo)
+            progress("Uploading ${file.name}")
+            try { gh.uploadAsset(repo.fullName, id, file.name, file.file) } catch (_: Exception) { /* Confirmed below; never blindly retried. */ }
         }
-        fun matches(asset: JSONObject, file: Picked, digest: String) = asset.optString("state") == "uploaded" &&
-            asset.optLong("size", -1) == file.size && asset.optString("digest") == digest
-        val digests = files.associateWith { "sha256:" + sha256(it.file) }
-        var confirmed = 0
-        try {
-            val existing = list()
-            for (f in files) {
-                val previous = existing[f.name] ?: continue
-                if (!matches(previous, f, digests.getValue(f))) throw Stop("An asset with the same name already exists and could not be matched. No files were replaced.", url)
-            }
-            for (file in files) {
-                if (existing[file.name] != null) { confirmed++; continue }
-                gh.verifyRepo(repo)
-                progress("Uploading ${file.name}")
-                try { gh.uploadAsset(repo.fullName, id, file.name, file.file) } catch (_: Exception) { /* Reconcile, never blindly retry. */ }
-                val actual = list()[file.name]
-                if (actual == null || !matches(actual, file, digests.getValue(file))) break
-                confirmed++
-            }
-        } catch (e: Stop) { if (confirmed == 0) throw e }
-        catch (_: Exception) { /* Report confirmed subset and preserve whatever is on GitHub. */ }
-        if (confirmed != files.size) throw Stop("GitHub confirmed $confirmed of ${files.size} files. Check the release before trying again. Nothing was removed.", url)
+        val stopped = "Not every file could be confirmed, so the release was left as a draft. Check it on GitHub."
+        val actual = try { gh.getArray("$path?per_page=100") } catch (_: Exception) { throw Stop(stopped, url) }
+        val left = (0 until actual.length()).map { actual.getJSONObject(it) }.toMutableList()
+        if (left.size != files.size) throw Stop(stopped, url)
+        for (file in files) {
+            val digest = "sha256:" + sha256(file.file)
+            val match = left.firstOrNull { it.optString("state") == "uploaded" && it.optLong("size", -1) == file.size && it.optString("digest") == digest }
+                ?: throw Stop(stopped, url)
+            left.remove(match)
+        }
     }
 
     companion object {

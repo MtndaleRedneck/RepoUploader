@@ -43,8 +43,12 @@ object Workflows {
         }
     }
 
-    fun load(gh: GitHub, repo: Repo, w: Workflow): List<Input>? {
-        val o = gh.get("/repos/${repo.fullName}/contents/${GitHub.path(w.path)}?ref=${GitHub.seg(repo.defaultBranch)}")
+    /** The default branch's current commit. */
+    fun head(gh: GitHub, repo: Repo): String =
+        gh.get("/repos/${repo.fullName}/git/ref/heads/${GitHub.path(repo.defaultBranch)}").getJSONObject("object").getString("sha")
+
+    fun load(gh: GitHub, repo: Repo, w: Workflow, at: String): List<Input>? {
+        val o = gh.get("/repos/${repo.fullName}/contents/${GitHub.path(w.path)}?ref=${GitHub.seg(at)}")
         return inputs(String(Base64.getMimeDecoder().decode(o.getString("content"))))
     }
 

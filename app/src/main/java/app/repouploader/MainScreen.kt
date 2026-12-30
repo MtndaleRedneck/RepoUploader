@@ -125,7 +125,7 @@ private fun UploadPreview(m: Model) {
                     Text(it.summary, style = T.Caption)
                 }
                 if (list.size > 4) Text("and ${list.size - 4} more", style = T.Caption)
-                if (list.any { it.diff != null }) LinkRow("View changes") { m.open(Screen.CHANGES) }
+                LinkRow("View changes") { m.open(Screen.CHANGES) }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(C.Outline))
                 Spacer(Modifier.height(10.dp))
                 val at = (m.task as? Task.Running)?.step?.ordinal ?: if (m.task is Task.Done) 2 else -1
@@ -161,6 +161,7 @@ private fun BlockedHits(hits: List<Hit>) {
 
 @Composable
 private fun ReleaseCard(m: Model) {
+    val context = LocalContext.current
     Card("Release") {
         Field(m.tag, { m.tag = it }, "Tag, such as v1.0")
         Spacer(Modifier.height(8.dp))
@@ -169,9 +170,11 @@ private fun ReleaseCard(m: Model) {
         Field(m.notes, { m.notes = it }, "Release notes", lines = 4)
         Spacer(Modifier.height(8.dp))
         Text(if (m.files.isEmpty()) "No files attached." else Model.count(m.files.size, "file") + " will be attached.", style = T.Caption)
-        if (m.existingRelease != null && m.files.isNotEmpty()) {
+        if (m.existingRelease != null) {
             Spacer(Modifier.height(8.dp))
-            SmallButton("Add files to ${m.existingRelease}", Modifier.fillMaxWidth()) { m.attachToRelease() }
+            SmallButton("Open ${m.existingRelease} on GitHub", Modifier.fillMaxWidth()) {
+                context.browse("https://github.com/${m.repo?.fullName}/releases/tag/${GitHub.path(m.existingRelease!!)}")
+            }
         }
     }
 }
@@ -208,7 +211,7 @@ private fun WorkflowCard(m: Model) {
                 }
             }
         }
-        if (m.inputs != null) { Spacer(Modifier.height(8.dp)); Text("Runs on ${m.repo?.defaultBranch}.", style = T.Caption) }
+        if (m.inputs != null) { Spacer(Modifier.height(8.dp)); Text("Runs on ${m.repo?.defaultBranch}. A change made the moment you tap would be included.", style = T.Caption) }
     }
 }
 

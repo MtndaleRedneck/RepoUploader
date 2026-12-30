@@ -12,6 +12,9 @@ class FakeGitHub : Transport {
     var runs = 1
     var base = "base0"
     var canReadChecks = true
+    var existingName = "release-notes.md"
+    var existingMode = "100644"
+    var tagSha: String? = null
     private var branch = ""
     private var draft = true
     private val assets = JSONArray()
@@ -39,7 +42,6 @@ class FakeGitHub : Transport {
             path == "/user/installations" -> ok(obj("installations" to JSONArray().put(obj("id" to 1))))
             path == "/user/installations/1/repositories" -> ok(obj("repositories" to JSONArray().put(repo)))
             path == r -> ok(repo)
-            path.startsWith("$r/contents/") -> existing?.let { ok(obj("type" to "file", "sha" to "old", "size" to it.length, "encoding" to "base64", "content" to Base64.getEncoder().encodeToString(it.toByteArray()))) } ?: Res(404, "{}")
             path == "$r/git/ref/heads/main" -> ok(obj("object" to obj("sha" to base)))
             path == "$r/git/blobs" -> {
                 val content = Base64.getDecoder().decode(JSONObject(req.file!!.readText()).getString("content"))
@@ -47,7 +49,11 @@ class FakeGitHub : Transport {
                 try { file.writeBytes(content); ok(obj("sha" to blobSha(file))) } finally { file.delete() }
             }
             path.startsWith("$r/git/commits/") -> ok(obj("tree" to obj("sha" to "tree0")))
-            path.startsWith("$r/git/trees/") -> ok(obj("tree" to JSONArray()))
+            path.startsWith("$r/git/trees/") -> ok(obj("tree" to JSONArray().apply {
+                existing?.let { put(obj("path" to existingName, "type" to "blob", "mode" to existingMode, "sha" to "old", "size" to it.length)) }
+            }))
+            path == "$r/git/blobs/old" -> ok(obj("content" to Base64.getEncoder().encodeToString(existing!!.toByteArray())))
+            path == "$r/git/ref/tags/v1" -> tagSha?.let { ok(obj("object" to obj("sha" to it))) } ?: Res(404, "{}")
             path == "$r/git/trees" -> ok(obj("sha" to "tree1"))
             path == "$r/git/commits" -> ok(obj("sha" to "head${++commits}"))
             key == "POST $r/git/refs" -> { branch = JSONObject(req.body!!).getString("ref").removePrefix("refs/heads/"); ok(obj("ref" to branch)) }
@@ -67,7 +73,7 @@ class FakeGitHub : Transport {
                 assets.put(obj("name" to req.url.substringAfter("?name="), "state" to "uploaded", "size" to req.file!!.length(), "digest" to "sha256:" + sha256(req.file)))
                 Res(201, "{}")
             }
-            key == "PATCH $r/releases/9" -> { draft = false; ok(obj()) }
+            key == "PATCH $r/releases/9" -> { draft = false; tagSha = base; ok(obj()) }
             key == "GET $r/releases/9" -> ok(obj("tag_name" to "v1", "draft" to draft))
             else -> Res(404, obj("message" to "Not Found: $key").toString())
         }

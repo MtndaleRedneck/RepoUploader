@@ -12,8 +12,8 @@ The GitHub App asks to read and change code, pull requests, Actions and workflow
 ## What it does
 
 - **Upload a file.** Pick a repository and folder, see what changes, then open a pull request. The app makes a temporary branch and waits for the checks. You review and merge the pull request on GitHub. The app never changes the main branch.
-- **Releases.** Create a release with files attached, or add files to one that exists. A new release stays a draft until its files are in.
-- **Workflows.** Run any workflow that allows a manual start.
+- **Releases.** Create a release with files attached, under a new tag. It stays a draft until its files are in. To change an existing release, use GitHub.
+- **Workflows.** Run any workflow that allows a manual start. If the repository changed since you opened it, choose it again.
 
 ## Privacy
 

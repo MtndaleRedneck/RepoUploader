@@ -75,6 +75,18 @@ class LogicTest {
         }
     }
 
+    @Test fun aLinkIsNeverReplaced() {
+        val f = FakeGitHub().apply { existing = "target"; existingName = "a.md"; existingMode = "120000" }
+        assertThrows(Stop::class.java) { publisher(f).prepare(repo, "", listOf(file("a.md", "x"))) }
+        assertTrue(f.log.none { it.startsWith("POST") })
+    }
+
+    @Test fun anExistingTagIsNeverReused() {
+        val f = FakeGitHub().apply { tagSha = "older" }
+        assertThrows(Stop::class.java) { publisher(f).release(repo, "v1", "", "n", listOf(file("a.apk", "x"))) {} }
+        assertTrue(f.log.none { it.startsWith("POST") })
+    }
+
     @Test fun blockedWordStopsBeforeAnythingIsSent() {
         val f = FakeGitHub()
         val rules = Blocked.wordRules(listOf("Main St"))
