@@ -29,7 +29,7 @@ object Feedback {
         return "$REPO_ISSUES/new?title=${enc(title)}&body=${enc("$t\n\n---\n${details(c)}")}"
     }
 
-    /** Opens the private form prefilled. Nothing is sent until the user taps Submit there. */
+    /** The private form, prefilled. Opening it sends these fields to Google; the form is filed only on Submit. */
     fun formUrl(text: String, c: FeedbackContext) = "$FORM&entry.1980878269=${enc(clean(text))}&entry.857472167=${enc(c.phoneModel)}" +
         "&entry.2017214675=${enc(c.androidVersion)}&entry.446486963=${enc(c.appVersion)}"
 

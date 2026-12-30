@@ -215,6 +215,8 @@ class Publisher(
         try { gh.call("POST", "$r/git/refs", JSONObject().put("ref", "refs/heads/$branch").put("sha", head)) }
         catch (e: Exception) {
             val actual = try { gh.find(ref)?.let { JSONObject(it).getJSONObject("object").getString("sha") } } catch (_: Exception) { null }
+            // GitHub refused outright and the branch is not there: nothing happened, so a retry is allowed.
+            if (actual == null && e is ApiError && e.code in 400..499) { journal?.remove(key); throw e }
             if (actual != head) throw Stop("Could not confirm that GitHub created the upload branch. Check GitHub before trying again.", branchUrl)
         }
         verifyBase(branchUrl)
@@ -268,10 +270,29 @@ class Publisher(
 
     private class CheckEvidence : Exception()
 
+    /** Check names the branch requires, from classic protection and from rulesets. */
+    private fun requiredChecks(repo: Repo): Set<String> {
+        val r = "/repos/${repo.fullName}"
+        val branch = GitHub.path(repo.defaultBranch)
+        val out = mutableSetOf<String>()
+        val classic = gh.get("$r/branches/$branch").optJSONObject("protection")?.optJSONObject("required_status_checks")?.optJSONArray("contexts")
+        if (classic != null) for (i in 0 until classic.length()) out += classic.getString(i)
+        val rules = gh.getArray("$r/rules/branches/$branch?per_page=100")
+        for (i in 0 until rules.length()) {
+            val rule = rules.getJSONObject(i)
+            if (rule.getString("type") != "required_status_checks") continue
+            val list = rule.getJSONObject("parameters").getJSONArray("required_status_checks")
+            for (j in 0 until list.length()) out += list.getJSONObject(j).getString("context")
+        }
+        return out
+    }
+
     fun waitForChecks(repo: Repo, sha: String, url: String, progress: (Step, String) -> Unit) {
         val r = "/repos/${repo.fullName}"
         val started = now()
         var settled = 0
+        val required = try { requiredChecks(repo) }
+            catch (e: Exception) { throw Stop("Could not read which checks this branch requires. The pull request is still open.", url) }
         while (now() - started < CHECK_LIMIT) {
             try {
                 val checks = checkPages("$r/commits/$sha/check-runs?filter=all", "check_runs")
@@ -288,6 +309,10 @@ class Publisher(
                         else -> throw Stop("A check did not pass. The pull request is still open.", url)
                     }
                 }
+                val passed = checks.filter { it.optString("conclusion") == "success" }.map { it.optString("name") }.toSet() +
+                    statuses.filter { it.optString("state") == "success" }.map { it.optString("context") }
+                // A required check that has not reported yet is still pending, however many others passed.
+                if (!passed.containsAll(required)) pending = true
                 for (c in statuses) when (c.getString("state")) {
                     "success" -> positive++
                     "pending" -> pending = true

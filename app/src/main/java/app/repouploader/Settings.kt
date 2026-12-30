@@ -108,7 +108,7 @@ fun FeedbackScreen(m: Model) {
     var text by rememberSaveable { mutableStateOf("") }
     Page("Feedback", { m.back() }) {
         Card {
-            Text("Tell us what is on your mind: a bug, an idea, or general feedback. GitHub issues are public, so leave out personal details. Either button puts your message and these details in the web link it opens.", style = T.Caption)
+            Text("Tell us what is on your mind: a bug, an idea, or general feedback. GitHub issues are public, so leave out personal details. Opening either one below sends your message and these details to GitHub or Google. Nothing is posted until you submit there.", style = T.Caption)
             Spacer(Modifier.height(10.dp))
             Field(text, { text = it.take(3000) }, "Your message", lines = 4)
         }

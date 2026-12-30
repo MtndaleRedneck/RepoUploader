@@ -187,14 +187,20 @@ object Updater {
 
     private fun verifyInner(ctx: Context, f: File) {
         val pm = ctx.packageManager
-        val flags = PackageManager.GET_SIGNING_CERTIFICATES
+        val modern = android.os.Build.VERSION.SDK_INT >= 28
+        @Suppress("DEPRECATION")
+        val flags = if (modern) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
         val arch = pm.getPackageArchiveInfo(f.path, flags) ?: throw Failure("The downloaded file is not a valid app.")
         if (arch.packageName != ctx.packageName) throw Failure("The downloaded file is a different app.")
         val installed = pm.getPackageInfo(ctx.packageName, flags)
-        val cur = installed.signingInfo?.apkContentsSigners?.map { it.toByteArray().toList() }?.toSet().orEmpty()
-        val next = arch.signingInfo?.apkContentsSigners?.map { it.toByteArray().toList() }?.toSet().orEmpty()
-        val history = arch.signingInfo?.signingCertificateHistory?.map { it.toByteArray().toList() }?.toSet().orEmpty()
+        fun signers(p: android.content.pm.PackageInfo): Set<List<Byte>> = if (modern) p.signingInfo?.apkContentsSigners?.map { it.toByteArray().toList() }?.toSet().orEmpty()
+            else @Suppress("DEPRECATION") p.signatures?.map { it.toByteArray().toList() }?.toSet().orEmpty()
+        val cur = signers(installed)
+        val next = signers(arch)
+        val history = if (modern) arch.signingInfo?.signingCertificateHistory?.map { it.toByteArray().toList() }?.toSet().orEmpty() else emptySet()
         if (!signersAcceptable(cur, next, history)) throw Failure("The file is not signed by the same key as your installed RepoUploader, so it was not installed.")
-        if (arch.longVersionCode <= installed.longVersionCode) throw Failure("The downloaded file is not newer than this version.")
+        @Suppress("DEPRECATION")
+        fun code(p: android.content.pm.PackageInfo): Long = if (modern) p.longVersionCode else p.versionCode.toLong()
+        if (code(arch) <= code(installed)) throw Failure("The downloaded file is not newer than this version.")
     }
 }

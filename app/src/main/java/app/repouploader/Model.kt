@@ -60,8 +60,16 @@ class Model(
     private val renewalLock = Any()
     @Volatile private var generation = 0L
     private fun api(epoch: Long) = GitHub(transport) { freshToken(epoch) }
-    private fun publisher(epoch: Long, account: Session, settings: BlockedSettings) =
-        Publisher(api(epoch), { account }, { settings.rules() }, pause, now, PublishJournal(context))
+    @Volatile private var rulesRevision = 0L
+    /** The token is asked for before every request, so work started under older blocked words cannot send anything more. */
+    private fun publisher(epoch: Long, account: Session, settings: BlockedSettings): Publisher {
+        val revision = rulesRevision
+        val guarded = GitHub(transport) {
+            if (revision != rulesRevision) throw Stop("Blocked words changed. Check the preview again.")
+            freshToken(epoch)
+        }
+        return Publisher(guarded, { account }, { settings.rules() }, pause, now, PublishJournal(context))
+    }
 
     var session by mutableStateOf(store.session)
         private set
@@ -159,7 +167,7 @@ class Model(
 
     fun setAccent(c: Color) { C.picked = c; store.accent = c.toArgb() }
     fun setVibrate(v: Boolean) { Feel.vibrate = v; store.vibrate = v }
-    fun saveBlocked(b: BlockedSettings) { if (busy) return; blocked = b; store.blocked = b; refreshPreview() }
+    fun saveBlocked(b: BlockedSettings) { if (busy) return; if (b != blocked) rulesRevision++; blocked = b; store.blocked = b; refreshPreview() }
 
     /** Reads an imported or pasted list. Returns a message for the user. */
     fun importList(text: String, name: String): String {

@@ -15,6 +15,7 @@ class FakeGitHub : Transport {
     var existingName = "release-notes.md"
     var existingMode = "100644"
     var tagSha: String? = null
+    var requiredCheck: String? = null
     private var branch = ""
     private var draft = true
     private val assets = JSONArray()
@@ -42,6 +43,8 @@ class FakeGitHub : Transport {
             path == "/user/installations" -> ok(obj("installations" to JSONArray().put(obj("id" to 1))))
             path == "/user/installations/1/repositories" -> ok(obj("repositories" to JSONArray().put(repo)))
             path == r -> ok(repo)
+            path == "$r/branches/main" -> ok(obj("protection" to obj("required_status_checks" to obj("contexts" to JSONArray().apply { requiredCheck?.let { put(it) } }))))
+            path == "$r/rules/branches/main" -> ok(JSONArray())
             path == "$r/git/ref/heads/main" -> ok(obj("object" to obj("sha" to base)))
             path == "$r/git/blobs" -> {
                 val content = Base64.getDecoder().decode(JSONObject(req.file!!.readText()).getString("content"))

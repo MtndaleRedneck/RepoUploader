@@ -131,6 +131,7 @@ class PublishJournal(context: Context) {
     private val prefs = context.getSharedPreferences("publish-journal", Context.MODE_PRIVATE)
     data class Entry(val route: String)
     fun get(key: String): Entry? = prefs.getString(key, null)?.let(::Entry)
+    fun remove(key: String) { prefs.edit().remove(key).commit() }
     fun save(key: String, route: String) {
         if (!prefs.edit().putString(key, route).commit()) throw Stop("This upload could not be saved. No more changes were sent.")
     }

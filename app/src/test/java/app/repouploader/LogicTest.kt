@@ -75,6 +75,13 @@ class LogicTest {
         }
     }
 
+    @Test fun aRequiredCheckThatNeverReportsBlocksSuccess() {
+        val f = FakeGitHub().apply { requiredCheck = "slow" }
+        val pub = publisher(f)
+        val plan = pub.prepare(repo, "", listOf(file("a.md", "x")))
+        assertThrows(Stop::class.java) { pub.upload(plan) { _, _ -> } }
+    }
+
     @Test fun aLinkIsNeverReplaced() {
         val f = FakeGitHub().apply { existing = "target"; existingName = "a.md"; existingMode = "120000" }
         assertThrows(Stop::class.java) { publisher(f).prepare(repo, "", listOf(file("a.md", "x"))) }
