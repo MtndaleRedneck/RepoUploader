@@ -13,6 +13,8 @@ data class Session(
     val userId: Long,
     val viaApp: Boolean,
 ) {
+    override fun toString() = "Session(redacted)"
+
     /** The address GitHub provides so commits never carry a personal email. */
     val noreplyEmail: String get() = "$userId+$login@users.noreply.github.com"
 
@@ -28,7 +30,9 @@ data class Session(
 
 data class DeviceCode(val deviceCode: String, val userCode: String, val verificationUrl: String, val interval: Int, val expiresIn: Int)
 
-data class Tokens(val access: String, val refresh: String?, val expiresAt: Long)
+data class Tokens(val access: String, val refresh: String?, val expiresAt: Long) {
+    override fun toString() = "Tokens(redacted)"
+}
 
 sealed interface Poll {
     data class Ok(val tokens: Tokens) : Poll
@@ -54,7 +58,7 @@ class DeviceFlow(private val transport: Transport, private val now: () -> Long =
 
     fun start(): DeviceCode {
         val o = post("https://github.com/login/device/code", "client_id" to CLIENT_ID)
-        if (!o.has("device_code")) throw IOException(o.optString("error_description", "GitHub did not give a code."))
+        if (!o.has("device_code")) throw IOException("GitHub did not give a code.")
         // Only ever open GitHub's own page, whatever the reply says.
         return DeviceCode(o.getString("device_code"), o.getString("user_code"), VERIFY_URL, o.optInt("interval", 5), o.optInt("expires_in", 900))
     }
@@ -75,7 +79,7 @@ class DeviceFlow(private val transport: Transport, private val now: () -> Long =
             "slow_down" -> Poll.SlowDown
             "expired_token" -> Poll.Failed("The code expired. Get a new one.")
             "access_denied" -> Poll.Failed("Sign-in was cancelled on GitHub.")
-            else -> Poll.Failed(o.optString("error_description", "Sign-in failed."))
+            else -> Poll.Failed("Sign-in failed.")
         }
     }
 
@@ -87,6 +91,6 @@ class DeviceFlow(private val transport: Transport, private val now: () -> Long =
         )
         if (o.has("access_token")) return tokens(o)
         if (o.optString("error") == "bad_refresh_token" || o.optString("error") == "invalid_grant") return null
-        throw IOException(o.optString("error_description", "Could not renew the sign-in."))
+        throw IOException("Could not renew the sign-in.")
     }
 }

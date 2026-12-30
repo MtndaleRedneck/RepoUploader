@@ -26,11 +26,11 @@ fun interface Transport {
     fun send(req: Req): Res
 }
 
-/** HTTPS only. Redirects are followed by OkHttp, which drops the Authorization header when the host changes. */
+/** HTTPS only. A renamed destination or ambiguous write is never retried by the transport. */
 class OkTransport : Transport {
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).writeTimeout(120, TimeUnit.SECONDS)
-        .followSslRedirects(false).build()
+        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
 
     override fun send(req: Req): Res {
         require(req.url.startsWith("https://")) { "HTTPS only" }

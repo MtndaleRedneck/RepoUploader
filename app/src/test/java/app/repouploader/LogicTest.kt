@@ -12,7 +12,7 @@ import org.robolectric.annotation.Config
 class LogicTest {
     @get:org.junit.Rule val tmp = TemporaryFolder()
 
-    private val repo = Repo("me/demo", "main", false, "")
+    private val repo = Repo("me/demo", "main", false, "", 23)
     private val me = Session("t", null, 0, "me", 7, true)
 
     private fun file(name: String, text: String) = Picked(name, tmp.newFile().apply { writeText(text) })
@@ -22,16 +22,16 @@ class LogicTest {
         return Publisher(GitHub(f) { "t" }, { me }, { rules }, pause = { clock += it }, now = { clock })
     }
 
-    @Test fun uploadRunsBranchPullRequestChecksThenFastForwards() {
+    @Test fun uploadOpensPrOnReviewedBaseAndVerifiesChecksWithoutDirectMerge() {
         val f = FakeGitHub()
+        val pub = publisher(f)
         val steps = mutableListOf<Step>()
-        val url = publisher(f).upload(repo, "docs", listOf(file("a.md", "hello\n"))) { s, _ -> steps += s }
-        assertEquals("https://github.com/me/demo/commit/head1", url)
-        assertTrue(steps.containsAll(Step.entries))
-        val order = listOf("POST /repos/me/demo/git/refs", "POST /repos/me/demo/pulls", "PATCH /repos/me/demo/git/refs/heads/main").map { f.log.indexOf(it) }
-        assertEquals(order.sorted(), order)
-        assertTrue(f.log.none { it.endsWith("/merge") })
-        assertTrue(f.log.any { it.startsWith("DELETE /repos/me/demo/git/refs/heads/repouploader/") })
+        val plan = pub.prepare(repo, "docs", listOf(file("a.md", "hello\n")))
+        val result = pub.upload(plan) { step, _ -> steps += step }
+        assertEquals("https://github.com/me/demo/pull/4", result.second)
+        assertTrue(steps.containsAll(listOf(Step.PULL_REQUEST, Step.CHECKS)))
+        assertTrue(f.log.indexOf("POST /repos/me/demo/git/refs") < f.log.indexOf("POST /repos/me/demo/pulls"))
+        assertTrue(f.log.none { it.startsWith("DELETE") || it.startsWith("PATCH") })
         val commit = f.bodies.getValue("POST /repos/me/demo/git/commits")
         assertTrue(commit.contains("7+me@users.noreply.github.com"))
         assertTrue(commit.contains("Add a.md"))
@@ -47,31 +47,40 @@ class LogicTest {
         assertEquals(text, String(java.util.Base64.getDecoder().decode(json.getString("content"))))
     }
 
-    @Test fun failedCheckNeverMerges() {
+    @Test fun failedCheckLeavesPrOpen() {
         val f = FakeGitHub().apply { checkConclusion = "failure" }
-        val e = assertThrows(Stop::class.java) { publisher(f).upload(repo, "", listOf(file("a.md", "x"))) { _, _ -> } }
+        val pub = publisher(f)
+        val plan = pub.prepare(repo, "", listOf(file("a.md", "x")))
+        val e = assertThrows(Stop::class.java) { pub.upload(plan) { _, _ -> } }
         assertEquals("https://github.com/me/demo/pull/4", e.url)
-        assertFalse("PATCH /repos/me/demo/git/refs/heads/main" in f.log)
+        assertFalse(f.log.any { it.startsWith("PATCH") || it.startsWith("DELETE") })
     }
 
-    @Test fun movedMainIsRebuiltAndCheckedAgain() {
-        val f = FakeGitHub().apply { moveOnce = true }
-        assertTrue(publisher(f).upload(repo, "", listOf(file("a.md", "x"))) { _, _ -> }.endsWith("head2"))
-        assertEquals(2, f.log.count { it == "PATCH /repos/me/demo/git/refs/heads/main" })
+    @Test fun movedMainRequiresANewPreview() {
+        val f = FakeGitHub()
+        val pub = publisher(f)
+        val plan = pub.prepare(repo, "", listOf(file("a.md", "x")))
+        f.base = "new-base"
+        assertThrows(PreviewChanged::class.java) { pub.upload(plan) { _, _ -> } }
+        assertTrue(f.log.none { it.startsWith("POST") })
     }
 
-    @Test fun repositoryWithoutChecksStillMergesAfterAWait() {
-        val f = FakeGitHub().apply { runs = 0 }
-        publisher(f).upload(repo, "", listOf(file("a.md", "x"))) { _, _ -> }
-        assertTrue("PATCH /repos/me/demo/git/refs/heads/main" in f.log)
+    @Test fun missingOrInaccessibleChecksFailClosed() {
+        for (f in listOf(FakeGitHub().apply { runs = 0 }, FakeGitHub().apply { canReadChecks = false })) {
+            val pub = publisher(f)
+            val plan = pub.prepare(repo, "", listOf(file("a.md", "x")))
+            val e = assertThrows(Stop::class.java) { pub.upload(plan) { _, _ -> } }
+            assertEquals("https://github.com/me/demo/pull/4", e.url)
+            assertTrue(f.log.none { it.startsWith("PATCH") || it.startsWith("DELETE") })
+        }
     }
 
     @Test fun blockedWordStopsBeforeAnythingIsSent() {
         val f = FakeGitHub()
         val rules = Blocked.wordRules(listOf("Main St"))
-        val e = assertThrows(BlockedFound::class.java) { publisher(f, rules).upload(repo, "", listOf(file("a.md", "ok\nmeet at main st\n"))) { _, _ -> } }
+        val e = assertThrows(BlockedFound::class.java) { publisher(f, rules).prepare(repo, "", listOf(file("a.md", "ok\nmeet at main st\n"))) }
         assertEquals(Hit("a.md", 2, "Main St"), e.hits.single())
-        assertTrue(f.log.none { it.startsWith("POST") || it.startsWith("PATCH") })
+        assertTrue(f.log.isEmpty())
         assertThrows(BlockedFound::class.java) { publisher(f, rules).release(repo, "v1", "", "see Main St", emptyList()) {} }
     }
 
@@ -94,13 +103,10 @@ class LogicTest {
         assertEquals(listOf("Named"), Blocked.scanLine("ZED was here", p.rules))
     }
 
-    @Test fun binaryFilesAreSearchedForPlainAndWideStrings() {
+    @Test fun unsupportedEncodingsAndBinaryFilesAreBlocked() {
         val rules = Blocked.wordRules(listOf("secretword"))
-        val wide = "secretword".toByteArray(Charsets.UTF_16LE)
-        for (bytes in listOf(byteArrayOf(0, 1) + "a secretword b".toByteArray() + 0, byteArrayOf(0, 1, 2) + wide + byteArrayOf(9, 9))) {
-            val hits = mutableListOf<Hit>()
-            Blocked.scanStream("f.bin", bytes.inputStream(), rules, hits)
-            assertEquals(1, hits.size)
+        for (bytes in listOf(byteArrayOf(0, 1), byteArrayOf(0xFF.toByte()))) {
+            assertThrows(Stop::class.java) { Blocked.scanStream("f.bin", bytes.inputStream(), rules, mutableListOf()) }
         }
     }
 
@@ -139,7 +145,7 @@ class LogicTest {
     }
 
     @Test fun updateOnlyOffersNewerSignedAssetFromThisRepository() {
-        fun json(tag: String, url: String) = """{"tag_name":"$tag","body":"- fix","assets":[{"name":"RepoUploader-Android-1.1.apk","size":5,"browser_download_url":"$url"}]}"""
+        fun json(tag: String, url: String) = """{"tag_name":"$tag","body":"- fix","assets":[{"name":"RepoUploader-Android-1.1.apk","size":5,"digest":"sha256:${"a".repeat(64)}","browser_download_url":"$url"}]}"""
         val good = "https://github.com/MtndaleRedneck/RepoUploader/releases/download/v1.1/RepoUploader-Android-1.1.apk"
         assertEquals("1.1", Updater.parseRelease(json("v1.1", good), "1.0")?.versionName)
         assertNull(Updater.parseRelease(json("v1.0", good), "1.0"))

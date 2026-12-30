@@ -40,7 +40,7 @@ data class FilePreview(val path: String, val replaces: Boolean, val summary: Str
 sealed interface Task {
     object Idle : Task
     data class Running(val step: Step?, val message: String) : Task
-    data class Done(val message: String, val url: String) : Task
+    data class Done(val message: String, val url: String, val link: String = "View on GitHub") : Task
     data class Failed(val message: String, val url: String?) : Task
 }
 
@@ -51,13 +51,17 @@ class Model(
     private val transport: Transport,
     private val io: kotlin.coroutines.CoroutineContext = Dispatchers.IO,
     main: kotlin.coroutines.CoroutineContext = Dispatchers.Main,
-    pause: (Long) -> Unit = { Thread.sleep(it) },
-    now: () -> Long = System::currentTimeMillis,
+    private val pause: (Long) -> Unit = { Thread.sleep(it) },
+    private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + main)
     private val flow = DeviceFlow(transport)
-    private val gh = GitHub(transport) { freshToken() }
-    private val publisher = Publisher(gh, { session ?: throw Stop("Sign in first.") }, { blocked.rules() }, pause, now)
+    private val accountLock = Any()
+    private val renewalLock = Any()
+    @Volatile private var generation = 0L
+    private fun api(epoch: Long) = GitHub(transport) { freshToken(epoch) }
+    private fun publisher(epoch: Long, account: Session, settings: BlockedSettings) =
+        Publisher(api(epoch), { account }, { settings.rules() }, pause, now, PublishJournal(context))
 
     var session by mutableStateOf(store.session)
         private set
@@ -79,7 +83,13 @@ class Model(
         private set
     var mode by mutableStateOf(Mode.UPLOAD)
         private set
-    val files = mutableStateListOf<Picked>()
+    private val picked = mutableStateListOf<Picked>()
+    val files: List<Picked> get() = picked
+    private var stagingDir: File? = null
+    var staging by mutableStateOf(false)
+        private set
+    private var approved: PublishPlan? = null
+    private var runId = 0L
     /** True when the current files arrived through Share. */
     var shared by mutableStateOf(false)
         private set
@@ -123,11 +133,14 @@ class Model(
     private var previewJob: Job? = null
     private var copyJob: Job? = null
     private var workflowJob: Job? = null
+    private var reposJob: Job? = null
+    private var browseJob: Job? = null
 
     val busy: Boolean get() = task is Task.Running
 
     init {
         Feel.vibrate = store.vibrate
+        File(context.noBackupFilesDir, "staged").deleteRecursively()
         if (store.accent != 0) C.picked = Color(store.accent)
     }
 
@@ -145,15 +158,17 @@ class Model(
 
     fun setAccent(c: Color) { C.picked = c; store.accent = c.toArgb() }
     fun setVibrate(v: Boolean) { Feel.vibrate = v; store.vibrate = v }
-    fun saveBlocked(b: BlockedSettings) { blocked = b; store.blocked = b; refreshPreview() }
+    fun saveBlocked(b: BlockedSettings) { if (busy) return; blocked = b; store.blocked = b; refreshPreview() }
 
     /** Reads an imported or pasted list. Returns a message for the user. */
     fun importList(text: String, name: String): String {
+        if (busy) return "Wait for the current publish to finish."
+        if (text.length > 512 * 1024) return "That list is too large."
         val p = Blocked.parse(text)
+        if (p.unreadable != 0) return "Some rules could not be read. The list was not imported."
         if (p.rules.none { !it.allow } && p.words.isEmpty()) return "No rules or words were found in that list."
-        val skipped = if (p.unreadable > 0) " ${p.unreadable} lines could not be read and are not checked." else ""
         saveBlocked(blocked.copy(on = true, ruleText = text, fileName = name))
-        return "Imported.$skipped"
+        return "Imported."
     }
 
     fun importFile(uri: Uri) {
@@ -204,6 +219,7 @@ class Model(
     fun useToken(token: String) {
         val t = token.trim()
         if (t.isEmpty()) return
+        signInJob?.cancel()
         signInError = null
         signingIn = true
         signInJob = scope.launch {
@@ -217,7 +233,13 @@ class Model(
     private suspend fun finishSignIn(t: Tokens, viaApp: Boolean) {
         val u = withContext(io) { GitHub(transport) { t.access }.user() }
         val s = Session(t.access, t.refresh, t.expiresAt, u.getString("login"), u.getLong("id"), viaApp)
-        store.session = s
+        val previous = session
+        if (previous != null && previous.userId != s.userId) {
+            clearDraft()
+            repos = emptyList(); repo = null; folder = ""
+            store.forgetAccount()
+        }
+        synchronized(accountLock) { generation++; store.session = s }
         session = s
         code = null
         signingIn = false
@@ -225,25 +247,39 @@ class Model(
         loadRepos()
     }
 
-    /** Called from background threads. The new refresh token is saved before it is used. */
-    @Synchronized
-    private fun freshToken(): String {
-        val s = store.session ?: throw Stop("Sign in first.")
-        if (s.refresh == null || s.expiresAt == 0L || System.currentTimeMillis() < s.expiresAt - 120_000) return s.access
+    /** Fence both the token handed to the API and the store update after a slow refresh. */
+    private fun freshToken(epoch: Long): String = synchronized(renewalLock) {
+        val s = synchronized(accountLock) {
+            if (epoch != generation) throw Stop("The GitHub account changed.")
+            store.session ?: throw Stop("Sign in first.")
+        }
+        if (s.refresh == null || s.expiresAt == 0L || System.currentTimeMillis() < s.expiresAt - 120_000) return@synchronized s.access
         val t = flow.refresh(s.refresh) ?: throw Stop("Your GitHub sign-in ran out. Sign out in Settings, then sign in again.")
         val next = s.copy(access = t.access, refresh = t.refresh ?: s.refresh, expiresAt = t.expiresAt)
-        store.session = next
-        scope.launch { if (session != null) session = next }
-        return next.access
+        synchronized(accountLock) {
+            if (epoch != generation) throw Stop("The GitHub account changed.")
+            store.session = next
+        }
+        scope.launch { if (epoch == generation) session = next }
+        next.access
+    }
+
+    private fun clearDraft() {
+        previewJob?.cancel(); copyJob?.cancel(); workflowJob?.cancel(); reposJob?.cancel(); browseJob?.cancel()
+        stagingDir?.deleteRecursively(); stagingDir = null; picked.clear(); shared = false; staging = false
+        approved = null; preview = null; previewError = null; hits = emptyList(); checked = false
+        tag = ""; title = ""; notes = ""; existingRelease = null
+        mode = Mode.UPLOAD; folders = null; reposBusy = false; task = Task.Idle
+        workflows = null; workflow = null; inputs = null; values.clear(); workflowError = null; note = null
     }
 
     fun signOut() {
         if (busy) return
-        signInJob?.cancel(); previewJob?.cancel(); copyJob?.cancel(); workflowJob?.cancel()
-        store.forgetAccount()
+        signInJob?.cancel()
+        synchronized(accountLock) { generation++; store.forgetAccount() }
         session = null
-        repos = emptyList(); repo = null; folder = ""; preview = null; task = Task.Idle
-        workflows = null; workflow = null; inputs = null; values.clear()
+        clearDraft()
+        repos = emptyList(); repo = null; folder = ""
         reset(Screen.SETUP)
     }
 
@@ -252,17 +288,19 @@ class Model(
     fun loadRepos() {
         val s = session ?: return
         if (reposBusy) return
+        val epoch = generation
         reposBusy = true
-        scope.launch {
+        reposJob = scope.launch {
             try {
-                val list = withContext(io) { gh.repositories(s.viaApp) }
-                if (session == null) return@launch
+                val list = withContext(io) { api(epoch).repositories(s.viaApp) }
+                if (epoch != generation || session?.userId != s.userId) return@launch
                 repos = list; store.repos = list
-                val keep = list.firstOrNull { it.fullName == store.lastRepo }
+                val keep = repo?.let { old -> list.firstOrNull { it.id == old.id && it.fullName == old.fullName && it.isPrivate == old.isPrivate } }
+                if (keep == null && repo != null) store.lastRepo = ""
                 if (keep != repo) { repo = keep; folder = keep?.let { store.folder(it.fullName) }.orEmpty(); refreshPreview() }
                 if (list.isEmpty()) note = "No repositories yet. Tap Choose repositories in Settings."
             } catch (e: CancellationException) { throw e
-            } catch (e: Exception) { note = message(e) } finally { reposBusy = false }
+            } catch (e: Exception) { if (epoch == generation) note = message(e) } finally { if (epoch == generation) reposBusy = false }
         }
     }
 
@@ -280,6 +318,7 @@ class Model(
     }
 
     fun setTargetFolder(f: String) {
+        if (busy) return
         val r = repo ?: return
         try { folder = Paths.folder(f) } catch (e: Stop) { note = e.message; return }
         store.setFolder(r.fullName, folder)
@@ -291,7 +330,9 @@ class Model(
     fun browse(at: String) {
         val r = repo ?: return
         folders = null
-        scope.launch {
+        val gh = api(generation)
+        browseJob?.cancel()
+        browseJob = scope.launch {
             folders = try {
                 withContext(io) {
                     val raw = gh.find("/repos/${r.fullName}/contents/${GitHub.path(at)}?ref=${GitHub.seg(r.defaultBranch)}")
@@ -326,58 +367,80 @@ class Model(
     fun take(uris: List<Uri>, fromShare: Boolean = false) {
         if (uris.isEmpty()) return
         if (busy) { note = "Wait for the current publish to finish, then share again."; return }
-        previewJob?.cancel()
-        copyJob?.cancel()
-        preview = null
-        // Its own job: picking a repository or folder meanwhile must not cancel the copy.
+        previewJob?.cancel(); copyJob?.cancel()
+        stagingDir?.deleteRecursively(); stagingDir = null
+        picked.clear(); shared = false; task = Task.Idle
+        approved = null; preview = null; previewError = null; hits = emptyList(); checked = false
+        note = null
+        if (uris.size > 20) { staging = false; note = "Choose at most 20 files at once."; return }
+        val root = File(context.noBackupFilesDir, "staged")
+        val dir = File(root, java.util.UUID.randomUUID().toString())
+        val perFile = if (fromShare || mode == Mode.RELEASE) 180L * 1024 * 1024 else MAX_COMMIT_FILE
+        staging = true
+        val epoch = generation
         copyJob = scope.launch {
+            var promoted = false
             try {
                 val got = withContext(io) {
-                    val dir = File(context.cacheDir, "picked")
-                    dir.deleteRecursively(); dir.mkdirs()
-                    uris.take(20).mapIndexed { i, uri ->
-                        // Only other apps' content can be shared in; never a path into this app's own files.
+                    if (!dir.mkdirs()) throw IOException("Could not stage selection")
+                    var total = 0L
+                    uris.mapIndexed { i, uri ->
                         if (uri.scheme != "content" || uri.authority == "${context.packageName}.files") throw Stop("That file cannot be opened.")
                         val name = Paths.fileName(displayName(uri))
-                        val out = File(File(dir, "$i").apply { mkdirs() }, "f")
-                        context.contentResolver.openInputStream(uri)!!.use { s -> out.outputStream().use { o -> s.copyTo(o) } }
+                        val out = File(dir, "$i")
+                        val source = context.contentResolver.openInputStream(uri) ?: throw IOException("No file")
+                        var len = 0L
+                        source.use { input -> out.outputStream().use { output ->
+                            val buf = ByteArray(65536)
+                            while (true) {
+                                kotlinx.coroutines.currentCoroutineContext().let { if (!it.isActive) throw CancellationException() }
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                len += n; total += n
+                                if (len > perFile || total > 360L * 1024 * 1024) throw Stop("This selection is too large. Choose smaller files or fewer at once.")
+                                output.write(buf, 0, n)
+                            }
+                        } }
+                        if (!out.setReadOnly()) throw IOException("Could not lock snapshot")
                         Picked(name, out)
                     }
                 }
-                files.clear(); files.addAll(got)
-                shared = fromShare
-                task = Task.Idle
+                if (epoch != generation) return@launch
+                stagingDir = dir; picked.addAll(got)
+                shared = fromShare; staging = false; promoted = true
                 refreshPreview()
-            } catch (e: CancellationException) { throw e
-            } catch (e: Exception) { note = if (e is Stop) e.message else "That file could not be read." }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { if (epoch == generation) { staging = false; note = if (e is Stop) e.message else "That file could not be read." } }
+            finally { if (!promoted) dir.deleteRecursively() }
         }
     }
 
     // --- preview
 
     fun refreshPreview() {
-        preview = null; previewError = null; hits = emptyList(); checked = false
-        val r = repo ?: return
-        if (session == null || files.isEmpty() || mode != Mode.UPLOAD) return
         previewJob?.cancel()
+        approved = null; preview = null; previewError = null; hits = emptyList(); checked = false
+        val r = repo ?: return
+        val account = session ?: return
+        if (staging || files.isEmpty() || mode != Mode.UPLOAD) return
         val chosen = files.toList()
         val dir = folder
+        val settings = blocked
+        val epoch = generation
+        val pub = publisher(epoch, account, settings)
         previewJob = scope.launch {
             try {
-                val result = withContext(io) {
-                    chosen.map { f ->
-                        val path = Paths.join(dir, f.name)
-                        val old = publisher.existing(r, path)
-                        describe(path, old, f)
-                    } to try {
-                        publisher.check(listOf("Folder" to dir), chosen); emptyList()
-                    } catch (e: BlockedFound) { e.hits }
+                val (plan, shown) = withContext(io) {
+                    val prepared = pub.prepare(r, dir, chosen)
+                    prepared to prepared.files.map { f -> describe(f.path, f.old, f.picked) }
                 }
-                preview = result.first
-                hits = result.second
-                checked = blocked.on
-            } catch (e: CancellationException) { throw e
-            } catch (e: Exception) { previewError = message(e) }
+                if (epoch != generation) return@launch
+                approved = plan
+                preview = shown
+                checked = settings.on
+            } catch (e: CancellationException) { throw e }
+            catch (e: BlockedFound) { hits = e.hits; checked = true }
+            catch (e: Exception) { previewError = message(e) }
         }
     }
 
@@ -401,19 +464,23 @@ class Model(
 
     // --- publish
 
-    private fun run(block: (progress: (Step?, String) -> Unit) -> Pair<String, String>, after: () -> Unit = {}) {
-        if (busy) return
+    private fun run(block: (progress: (Step?, String) -> Unit) -> Pair<String, String>, link: String = "View on GitHub", after: () -> Unit = {}) {
+        if (busy || staging) return
+        val id = ++runId
         note = null
         existingRelease = null
         task = Task.Running(null, "Starting")
         scope.launch {
             task = try {
-                val done = withContext(io) { block { s, m -> scope.launch { if (task is Task.Running) task = Task.Running(s, m) } } }
+                val done = withContext(io) { block { s, m -> scope.launch { if (id == runId && task is Task.Running) task = Task.Running(s, m) } } }
                 after()
-                Task.Done(done.first, done.second)
+                Task.Done(done.first, done.second, link)
             } catch (e: BlockedFound) {
                 hits = e.hits; checked = true
                 Task.Failed("Blocked words found. Nothing was sent.", null)
+            } catch (e: PreviewChanged) {
+                approved = null; preview = null; previewError = "This preview is out of date."
+                Task.Failed(e.message!!, e.url)
             } catch (e: ReleaseExists) {
                 existingRelease = e.tag
                 Task.Failed(e.message!!, null)
@@ -426,29 +493,35 @@ class Model(
     }
 
     fun publish() {
-        val r = repo ?: return
-        val chosen = files.toList()
-        val dir = folder
-        run({ progress -> "Published to ${r.defaultBranch}." to publisher.upload(r, dir, chosen) { s, m -> progress(s, m) } })
+        val plan = approved ?: return
+        val account = session ?: return
+        if (plan.repo != repo || plan.folder != folder || plan.files.map { it.picked } != files.toList()) return
+        val pub = publisher(generation, account, blocked)
+        run({ progress -> pub.upload(plan) { s, m -> progress(s, m) } }, "Open pull request")
     }
 
     fun publishRelease() {
         val r = repo ?: return
+        val account = session ?: return
+        val pub = publisher(generation, account, blocked)
         val chosen = files.toList()
         val (t, n, body) = Triple(tag, title, notes)
-        run({ progress -> "Release published." to publisher.release(r, t, n, body, chosen) { progress(null, it) } }, { tag = ""; title = ""; notes = "" })
+        run({ progress -> "Release published." to pub.release(r, t, n, body, chosen) { progress(null, it) } }) { tag = ""; title = ""; notes = "" }
     }
 
     fun attachToRelease() {
         val r = repo ?: return
+        val account = session ?: return
+        val pub = publisher(generation, account, blocked)
         val t = existingRelease ?: return
         val chosen = files.toList()
-        run({ progress -> "Files added to $t." to publisher.attach(r, t, chosen) { progress(null, it) } })
+        run({ progress -> "Files added to $t." to pub.attach(r, t, chosen) { progress(null, it) } })
     }
 
     fun loadWorkflows() {
         val r = repo ?: return
         workflowError = null
+        val gh = api(generation)
         workflowJob?.cancel()
         workflowJob = scope.launch {
             try { workflows = withContext(io) { Workflows.list(gh, r) } }
@@ -461,6 +534,7 @@ class Model(
         pop = Pop.NONE
         val r = repo ?: return
         workflow = w; inputs = null; values.clear(); workflowError = null; task = Task.Idle
+        val gh = api(generation)
         workflowJob?.cancel()
         workflowJob = scope.launch {
             try {
@@ -479,8 +553,13 @@ class Model(
         val r = repo ?: return
         val w = workflow ?: return
         val v = values.toMap()
+        val epoch = generation
+        val account = session ?: return
+        val pub = publisher(epoch, account, blocked)
+        val gh = api(epoch)
         run({ _ ->
-            publisher.check(v.entries.map { "Input ${it.key}" to it.value }, emptyList())
+            pub.check(v.entries.map { "Input ${it.key}" to it.value }, emptyList())
+            gh.verifyRepo(r)
             Workflows.run(gh, r, w, v)
             "${w.name} started." to "https://github.com/${r.fullName}/actions/workflows/${GitHub.seg(w.path.substringAfterLast('/'))}"
         })

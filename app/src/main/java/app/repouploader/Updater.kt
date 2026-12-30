@@ -14,8 +14,8 @@ data class UpdateInfo(
     val notes: List<String>,
     val apkUrl: String,
     val size: Long,
-    /** Lowercase hex SHA-256 from the release, or null when GitHub did not publish one. */
-    val sha256: String?,
+    /** Lowercase hex SHA-256 from the release. */
+    val sha256: String,
 )
 
 /**
@@ -74,6 +74,7 @@ object Updater {
                 if (found == null && name.startsWith("RepoUploader") && name.endsWith(".apk") && url.startsWith(DOWNLOAD_PREFIX) && size in 1..MAX_APK) {
                     val d = a.optString("digest", "")
                     val hex = if (d.startsWith("sha256:") && Regex("[0-9a-fA-F]{64}").matches(d.removePrefix("sha256:"))) d.removePrefix("sha256:").lowercase() else null
+                    if (hex == null) continue
                     found = UpdateInfo(version, notesBullets(o.optString("body", "")), url, size, hex)
                 }
             }
@@ -128,6 +129,7 @@ object Updater {
 
     /** Downloads the APK, following only HTTPS redirects inside github.com and githubusercontent.com. Throws [Failure]. */
     fun download(ctx: Context, info: UpdateInfo, progress: (Float) -> Unit, cancelled: () -> Boolean): File {
+        if (!Regex("[0-9a-f]{64}").matches(info.sha256)) throw Failure("The update does not have a valid checksum.")
         clean(ctx)
         val dir = updateDir(ctx); dir.mkdirs()
         val out = File(dir, "RepoUploader-update.apk")
@@ -140,14 +142,19 @@ object Updater {
                 c.connectTimeout = 10000; c.readTimeout = 15000; c.instanceFollowRedirects = false
                 c.setRequestProperty("User-Agent", "RepoUploader")
                 val code = c.responseCode
-                if (code in 301..308) { url = c.getHeaderField("Location") ?: throw Failure("The download could not start."); c.disconnect(); continue }
-                if (code != 200) throw Failure("The download failed (error $code).")
+                if (code in setOf(301, 302, 303, 307, 308)) {
+                    val location = c.getHeaderField("Location")
+                    c.disconnect()
+                    url = URL(URL(url), location ?: throw Failure("The download could not start.")).toString()
+                    continue
+                }
+                if (code != 200) { c.disconnect(); throw Failure("The download failed (error $code).") }
                 conn = c; break
             }
             val c = conn ?: throw Failure("The download was redirected too many times.")
             val md = MessageDigest.getInstance("SHA-256")
             var total = 0L
-            c.inputStream.use { ins -> out.outputStream().use { os ->
+            try { c.inputStream.use { ins -> out.outputStream().use { os ->
                 val buf = ByteArray(32 * 1024); var n = ins.read(buf)
                 while (n >= 0) {
                     if (cancelled()) throw Failure("cancelled")
@@ -155,9 +162,9 @@ object Updater {
                     md.update(buf, 0, n); os.write(buf, 0, n); progress(total.toFloat() / info.size)
                     n = ins.read(buf)
                 }
-            } }
+            } } } finally { c.disconnect() }
             if (total != info.size) throw Failure("The download was incomplete.")
-            if (info.sha256 != null && toHex(md.digest()) != info.sha256) throw Failure("The file did not match the published checksum, so it was deleted.")
+            if (toHex(md.digest()) != info.sha256) throw Failure("The file did not match the published checksum, so it was deleted.")
             return out
         } catch (e: Failure) { out.delete(); throw e }
         catch (e: Exception) { out.delete(); throw Failure("The download failed. Check your connection and try again.") }

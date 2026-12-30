@@ -137,7 +137,7 @@ fun TokenScreen(m: Model) {
     var token by remember { mutableStateOf("") }
     Page("Token and blocked words", { m.back() }, pinned = { BigButton(if (m.signingIn) "Checking..." else "Sign in", token.isNotBlank() && !m.signingIn) { m.useToken(token) } }) {
         Card("GitHub token") {
-            Text("A token that can change the repositories you publish to: contents, pull requests, actions and workflows. It is stored encrypted on this phone.", style = T.Body)
+            Text("A token that can change the repositories you publish to: contents, pull requests, actions and workflows, plus read access to checks and statuses. It is stored encrypted on this phone.", style = T.Body)
             Spacer(Modifier.height(10.dp))
             Field(token, { token = it }, "Paste the token", secret = true)
             m.signInError?.let { Spacer(Modifier.height(8.dp)); Text(it, style = T.Body.copy(color = C.Danger)) }

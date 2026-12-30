@@ -10,7 +10,7 @@ RepoUploader is an Android app for sending a file from your phone to one of your
 
 **Pick.** Choose which repository it goes to and check the preview.
 
-**Publish.** Tap once. The app makes a branch and a pull request, waits for the checks, and merges.
+**Publish.** The app makes a branch and a pull request and waits for the checks. You merge it on GitHub.
 
 It can also create releases, attach files to them, and run workflows.
 

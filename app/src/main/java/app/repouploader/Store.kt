@@ -55,7 +55,10 @@ data class BlockedSettings(
     /** Active rules; empty when the check is off. */
     fun rules(): List<Rule> = if (!on) emptyList() else {
         val imported = Blocked.parse(ruleText)
-        imported.rules + Blocked.wordRules(imported.words + words)
+        if (imported.unreadable != 0) throw Stop("Your blocked words list can't be read. Import it again before publishing.")
+        val active = imported.rules + Blocked.wordRules(imported.words + words)
+        if (active.none { !it.allow }) throw Stop("Blocked words is on but has no rules. Add a word or turn it off before publishing.")
+        active
     }
     val importedCount: Int get() = Blocked.parse(ruleText).let { p -> p.rules.count { !it.allow } + p.words.size }
 }
@@ -73,9 +76,11 @@ class Store(context: Context, private val sealer: Sealer) {
             val raw = p.getString("blocked", null) ?: return BlockedSettings()
             // A list that can no longer be read must not silently switch the check off.
             val json = sealer.open(raw) ?: return BlockedSettings(on = p.getBoolean("blockedOn", false), ruleText = UNREADABLE)
-            val o = JSONObject(json)
-            val w = o.getJSONArray("w")
-            return BlockedSettings(o.getBoolean("on"), List(w.length()) { w.getString(it) }, o.getString("t"), o.getString("f"))
+            return try {
+                val o = JSONObject(json)
+                val w = o.getJSONArray("w")
+                BlockedSettings(o.getBoolean("on"), List(w.length()) { w.getString(it) }, o.getString("t"), o.getString("f"))
+            } catch (_: Exception) { BlockedSettings(on = p.getBoolean("blockedOn", false), ruleText = UNREADABLE) }
         }
         set(v) {
             val o = JSONObject().put("on", v.on).put("w", JSONArray(v.words)).put("t", v.ruleText).put("f", v.fileName)
@@ -85,11 +90,11 @@ class Store(context: Context, private val sealer: Sealer) {
     var repos: List<Repo>
         get() = try {
             val a = JSONArray(p.getString("repos", "[]"))
-            List(a.length()) { a.getJSONObject(it).let { o -> Repo(o.getString("n"), o.getString("b"), o.getBoolean("p"), o.getString("t")) } }
+            List(a.length()) { a.getJSONObject(it).let { o -> Repo(o.getString("n"), o.getString("b"), o.getBoolean("p"), o.getString("t"), o.getLong("id")) } }
         } catch (e: Exception) { emptyList() }
         set(v) {
             val a = JSONArray()
-            v.forEach { a.put(JSONObject().put("n", it.fullName).put("b", it.defaultBranch).put("p", it.isPrivate).put("t", it.pushedAt)) }
+            v.forEach { a.put(JSONObject().put("n", it.fullName).put("b", it.defaultBranch).put("p", it.isPrivate).put("t", it.pushedAt).put("id", it.id)) }
             p.edit().putString("repos", a.toString()).apply()
         }
 
@@ -117,5 +122,15 @@ class Store(context: Context, private val sealer: Sealer) {
         e.commit()
     }
 
-    private companion object { const val UNREADABLE = "REVIEW\tunreadable\tSaved list unreadable, import it again\t[\\s\\S]" }
+    private companion object { const val UNREADABLE = "REVIEW\tunreadable\tSaved list unreadable, import it again\t(" }
+}
+
+/** Stores only the operation fingerprint and a generated route, never filenames or credentials. */
+class PublishJournal(context: Context) {
+    private val prefs = context.getSharedPreferences("publish-journal", Context.MODE_PRIVATE)
+    data class Entry(val route: String)
+    fun get(key: String): Entry? = prefs.getString(key, null)?.let(::Entry)
+    fun save(key: String, route: String) {
+        if (!prefs.edit().putString(key, route).commit()) throw Stop("This upload could not be saved. No more changes were sent.")
+    }
 }

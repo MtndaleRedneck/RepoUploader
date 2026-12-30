@@ -23,14 +23,14 @@ import androidx.compose.ui.unit.sp
 fun MainScreen(m: Model) {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { m.take(it) }
     val repo = m.repo
-    val ready = repo != null && !m.busy
+    val ready = repo != null && !m.busy && !m.staging
     Page(
         "RepoUploader", null,
         trailing = { HeaderTile(Glyph.GEAR, "Settings") { m.open(Screen.SETTINGS) } },
         pinned = {
             when (m.mode) {
                 Mode.UPLOAD -> BigButton(
-                    if (m.busy) "Publishing\u2026" else "Publish to ${repo?.defaultBranch ?: "main"}",
+                    if (m.busy) "Working\u2026" else "Open pull request",
                     enabled = ready && m.files.isNotEmpty() && m.preview != null && m.hits.isEmpty() && m.task !is Task.Done,
                 ) { m.publish() }
                 Mode.RELEASE -> BigButton(if (m.busy) "Publishing\u2026" else "Publish release", ready && m.tag.isNotBlank()) { m.publishRelease() }
@@ -117,6 +117,7 @@ private fun UploadPreview(m: Model) {
             m.repo == null -> Text("Choose a repository to see the preview.", style = T.Caption)
             m.files.isEmpty() -> Text("Choose a file to see the preview.", style = T.Caption)
             m.previewError != null -> { Text(m.previewError!!, style = T.Body.copy(color = C.Danger)); LinkRow("Try again") { m.refreshPreview() } }
+            m.hits.isNotEmpty() && list == null -> Text("Nothing is looked up on GitHub until the match is gone.", style = T.Caption)
             list == null -> Text("Looking at the repository\u2026", style = T.Caption)
             else -> {
                 list.take(4).forEach {
@@ -127,10 +128,10 @@ private fun UploadPreview(m: Model) {
                 if (list.any { it.diff != null }) LinkRow("View changes") { m.open(Screen.CHANGES) }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(C.Outline))
                 Spacer(Modifier.height(10.dp))
-                val at = (m.task as? Task.Running)?.step?.ordinal ?: if (m.task is Task.Done) 3 else -1
+                val at = (m.task as? Task.Running)?.step?.ordinal ?: if (m.task is Task.Done) 2 else -1
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     StepDot(1, "Pull request", at > 0); StepLine(); StepDot(2, "Checks", at > 1); StepLine()
-                    StepDot(3, "Merge to ${m.repo?.defaultBranch?.take(8)}", at > 2)
+                    StepDot(3, "You merge", false)
                 }
                 Spacer(Modifier.height(8.dp))
                 Text("Commit author: ${m.session?.login}, no-reply email", style = T.Caption)
@@ -219,7 +220,7 @@ private fun Outcome(m: Model) {
         is Task.Running -> Card { Text(t.message + "\u2026", style = T.Strong); Text("Keep the app open until this finishes.", style = T.Caption) }
         is Task.Done -> Card {
             Text(t.message, style = T.Heading.copy(color = C.AccentText))
-            LinkRow("View on GitHub") { context.browse(t.url) }
+            LinkRow(t.link) { context.browse(t.url) }
         }
         is Task.Failed -> Card {
             Text(t.message, style = T.Body.copy(color = C.Danger))

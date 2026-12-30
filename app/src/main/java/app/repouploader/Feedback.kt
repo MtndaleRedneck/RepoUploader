@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import java.net.URLEncoder
 
+private const val FORM = "https://docs.google.com/forms/d/e/1FAIpQLSesddD8Vw4WrW9YK3lObC0ZBNBb5Qy6AavVTS3NbTMh3z-R-g/viewform?usp=pp_url"
 const val REPO_ISSUES = "https://github.com/MtndaleRedneck/RepoUploader/issues"
 private const val MAX_TEXT = 3000
 private const val MAX_ENCODED = 4500
@@ -27,6 +28,10 @@ object Feedback {
         val title = "Feedback: " + t.lineSequence().firstOrNull().orEmpty().take(60)
         return "$REPO_ISSUES/new?title=${enc(title)}&body=${enc("$t\n\n---\n${details(c)}")}"
     }
+
+    /** Opens the private form prefilled. Nothing is sent until the user taps Submit there. */
+    fun formUrl(text: String, c: FeedbackContext) = "$FORM&entry.1980878269=${enc(clean(text))}&entry.857472167=${enc(c.phoneModel)}" +
+        "&entry.2017214675=${enc(c.androidVersion)}&entry.446486963=${enc(c.appVersion)}"
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 

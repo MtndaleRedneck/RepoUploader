@@ -1,6 +1,7 @@
 package app.repouploader
 
-import java.io.BufferedInputStream
+import java.io.InputStreamReader
+import java.nio.charset.CodingErrorAction
 import java.io.InputStream
 import java.util.regex.Pattern
 
@@ -30,7 +31,7 @@ object Blocked {
             if (line.isBlank() || line.startsWith("#")) return@forEach
             val p = line.split("\t")
             when {
-                p.size == 4 -> try {
+                p.size == 4 && p[0] in setOf("BLOCK", "REVIEW", "ALLOW") && p[2].isNotBlank() && p[3].isNotBlank() -> try {
                     // Python named groups use (?P<name>; Java uses (?<name>.
                     val regex = p[3].replace("(?P<", "(?<")
                     rules += Rule(p[2], Pattern.compile(regex, FLAGS), p[0] == "ALLOW")
@@ -77,47 +78,36 @@ object Blocked {
     /** True when the first bytes hold a zero byte, the same test the repository check uses. */
     fun isBinary(head: ByteArray): Boolean = head.take(8000).any { it == 0.toByte() }
 
-    /**
-     * Scans a file of any size. Text files go line by line; in other files the readable strings
-     * (plain and UTF-16) are pulled out and checked. Compressed contents cannot be read.
-     */
+    /** The optional check supports strict UTF-8 text. Never approve a file we cannot inspect. */
     fun scanStream(where: String, input: InputStream, rules: List<Rule>, into: MutableList<Hit>) {
-        if (rules.isEmpty()) return
-        val stream = BufferedInputStream(input, 1 shl 16)
-        stream.mark(8192)
-        val head = ByteArray(8000)
-        var got = 0
-        while (got < head.size) { val r = stream.read(head, got, head.size - got); if (r < 0) break; got += r }
-        stream.reset()
-        if (!isBinary(head.copyOf(got))) {
-            var n = 0
-            stream.bufferedReader(Charsets.UTF_8).forEachLine { line ->
-                n++
-                if (into.size < MAX_HITS) scanLine(line, rules).forEach { if (into.size < MAX_HITS) into += Hit(where, n, it) }
-            }
-            return
+        if (rules.isEmpty() || into.size >= MAX_HITS) return
+        val unsupported = "Blocked words couldn't check this file completely. It can only check UTF-8 text. Nothing was sent."
+        val reader = InputStreamReader(input, Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT))
+        val line = StringBuilder()
+        var n = 1
+        fun flush() {
+            scanLine(line.toString(), rules).forEach { if (into.size < MAX_HITS) into += Hit(where, n, it) }
+            n++
+            line.setLength(0)
         }
-        val plain = StringBuilder()
-        val wide = StringBuilder()
-        var pending = -1
-        fun flush(sb: StringBuilder) {
-            if (sb.length >= 4 && into.size < MAX_HITS) scanLine(sb.toString(), rules).forEach {
-                if (into.size < MAX_HITS && into.none { h -> h.where == where && h.label == it }) into += Hit(where, 0, it)
+        try {
+            val buf = CharArray(8192)
+            while (true) {
+                val read = reader.read(buf)
+                if (read < 0) break
+                for (i in 0 until read) {
+                    val c = buf[i]
+                    when {
+                        c == '\n' -> flush()
+                        c != '\r' && c != '\t' && c.isISOControl() -> throw Stop(unsupported)
+                        else -> line.append(c)
+                    }
+                    if (line.length > 65536) throw Stop("A line was too long for the blocked words check. Nothing was sent.")
+                    if (into.size >= MAX_HITS) return
+                }
             }
-            sb.setLength(0)
-        }
-        val buf = ByteArray(1 shl 16)
-        while (true) {
-            val r = stream.read(buf)
-            if (r < 0) break
-            for (i in 0 until r) {
-                val b = buf[i].toInt() and 0xFF
-                val printable = b in 0x20..0x7E
-                if (printable) { plain.append(b.toChar()); if (plain.length > 4096) flush(plain) } else flush(plain)
-                if (pending >= 0 && b == 0) { wide.append(pending.toChar()); pending = -1; if (wide.length > 4096) flush(wide) }
-                else { if (pending >= 0 || !printable) flush(wide); pending = if (printable) b else -1 }
-            }
-        }
-        flush(plain); flush(wide)
+            flush()
+        } catch (e: java.nio.charset.CharacterCodingException) { throw Stop(unsupported) }
     }
 }

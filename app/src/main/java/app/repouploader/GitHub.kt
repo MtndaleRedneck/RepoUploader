@@ -5,10 +5,10 @@ import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
 
-/** A GitHub refusal, with its own message. */
-class ApiError(val code: Int, val detail: String) : Exception(if (detail.isBlank()) "GitHub answered with error $code." else "GitHub: $detail")
+/** Never display untrusted response bodies, which can contain submitted text. */
+class ApiError(val code: Int) : Exception("GitHub answered with error $code.")
 
-data class Repo(val fullName: String, val defaultBranch: String, val isPrivate: Boolean, val pushedAt: String) {
+data class Repo(val fullName: String, val defaultBranch: String, val isPrivate: Boolean, val pushedAt: String, val id: Long) {
     val name: String get() = fullName.substringAfter('/')
 }
 
@@ -35,15 +35,14 @@ class GitHub(private val transport: Transport, private val token: () -> String) 
         return r.body
     }
 
-    private fun error(r: Res): ApiError {
-        val detail = try {
-            val o = JSONObject(r.body)
-            val extra = o.optJSONArray("errors")?.let { a ->
-                (0 until a.length()).joinToString("; ") { i -> a.optJSONObject(i)?.let { it.optString("message", it.optString("code")) } ?: a.optString(i) }
-            }.orEmpty()
-            listOf(o.optString("message"), extra).filter { it.isNotBlank() }.joinToString(": ")
-        } catch (e: Exception) { "" }
-        return ApiError(r.code, detail.take(300))
+    private fun error(r: Res) = ApiError(r.code)
+
+    fun verifyRepo(repo: Repo) {
+        val o = get("/repos/${repo.fullName}")
+        if (repo.id <= 0 || o.getLong("id") != repo.id || o.getString("full_name") != repo.fullName ||
+            o.getString("default_branch") != repo.defaultBranch || o.getBoolean("private") != repo.isPrivate ||
+            o.optBoolean("archived") || o.optBoolean("disabled"))
+            throw Stop("The repository changed. Refresh the list and choose it again.")
     }
 
     fun obj(method: String, path: String, json: JSONObject? = null) = JSONObject(call(method, path, json))
@@ -93,21 +92,26 @@ class GitHub(private val transport: Transport, private val token: () -> String) 
                 if (o.optBoolean("archived") || o.optBoolean("disabled")) continue
                 val p = o.optJSONObject("permissions")
                 if (p != null && !p.optBoolean("push", true)) continue
-                found[o.getString("full_name")] = Repo(o.getString("full_name"), o.optString("default_branch", "main"), o.optBoolean("private"), o.optString("pushed_at"))
+                found[o.getString("full_name")] = Repo(o.getString("full_name"), o.optString("default_branch", "main"), o.optBoolean("private"), o.optString("pushed_at"), o.getLong("id"))
             }
         }
         fun pages(load: (Int) -> JSONArray) {
             for (page in 1..20) {
                 val a = load(page)
                 add(a)
-                if (a.length() < 100) break
+                if (a.length() < 100) return
             }
+            throw Stop("The repository list is too large to load safely.")
         }
         if (appToken) {
-            val inst = get("/user/installations?per_page=100").getJSONArray("installations")
-            for (i in 0 until inst.length()) {
-                val id = inst.getJSONObject(i).getLong("id")
-                pages { get("/user/installations/$id/repositories?per_page=100&page=$it").getJSONArray("repositories") }
+            for (page in 1..20) {
+                val inst = get("/user/installations?per_page=100&page=$page").getJSONArray("installations")
+                for (i in 0 until inst.length()) {
+                    val id = inst.getJSONObject(i).getLong("id")
+                    pages { get("/user/installations/$id/repositories?per_page=100&page=$it").getJSONArray("repositories") }
+                }
+                if (inst.length() < 100) break
+                if (page == 20) throw Stop("The installation list is too large to load safely.")
             }
         } else {
             pages { getArray("/user/repos?per_page=100&affiliation=owner&page=$it") }

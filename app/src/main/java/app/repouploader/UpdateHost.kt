@@ -62,10 +62,6 @@ fun UpdateHost(store: Store) {
         updateJob = scope.launch {
             try {
                 val f = withContext(Dispatchers.IO) {
-                    val existing = File(Updater.updateDir(context), "RepoUploader-update.apk")
-                    if (existing.exists()) {
-                        try { Updater.verify(context, existing); return@withContext existing } catch (e: Exception) { existing.delete() }
-                    }
                     val file = Updater.download(context, info, { pr -> updateUi = UpdateUi.Downloading(info, pr.coerceIn(0f, 1f)) }, { !isActive })
                     try { Updater.verify(context, file) } catch (e: Updater.Failure) { file.delete(); throw e }
                     file
@@ -126,8 +122,7 @@ fun UpdateHost(store: Store) {
                         DialogButton("Update", primary = true) { startUpdate(u.info) }
                         Spacer(Modifier.height(8.dp))
                         DialogButton("Later") { updateUi = null }
-                        Spacer(Modifier.height(8.dp))
-                        DialogButton("Skip this version") { store.skippedVersion = u.info.versionName; updateUi = null }
+
                     }
                 },
                 confirmButton = {},

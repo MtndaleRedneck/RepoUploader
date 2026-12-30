@@ -42,7 +42,7 @@ class ScreenTest {
         store.session = if (signedIn) Session("t", null, 0, "me", 7, true) else null
         store.blocked = blocked
         store.lastRepo = "me/demo"
-        store.repos = listOf("demo", "website", "notes-app", "recipes").map { Repo("me/$it", "main", false, "") }
+        store.repos = listOf("demo", "website", "notes-app", "recipes").map { Repo("me/$it", "main", false, "", 23) }
         var clock = System.currentTimeMillis()
         return Model(app, store, fake, Dispatchers.Main, Dispatchers.Main, pause = { clock += it }, now = { clock })
     }

@@ -36,7 +36,7 @@ class CoreFlowTest {
         val store = Store(context, KeystoreSealer())
         store.session = Session("test-token", null, 0, "me", 7, true)
         store.lastRepo = "me/demo"
-        store.repos = listOf(Repo("me/demo", "main", false, ""))
+        store.repos = listOf(Repo("me/demo", "main", false, "", 23))
         assertEquals("me", Store(context, KeystoreSealer()).session?.login)
         var clock = System.currentTimeMillis()
         instrumentation.runOnMainSync {
@@ -56,10 +56,10 @@ class CoreFlowTest {
             see("release-notes.md")
             see("lines added")
             shot("1-preview")
-            device.findObject(By.text("Publish to main")).click()
-            see("Published to main.")
+            device.findObject(By.text("Open pull request")).click()
+            see("Checks passed. Review and merge")
             shot("2-published")
         }
-        assertTrue("PATCH /repos/me/demo/git/refs/heads/main" in fake.log)
+        assertFalse(fake.log.any { it.startsWith("PATCH") })
     }
 }
