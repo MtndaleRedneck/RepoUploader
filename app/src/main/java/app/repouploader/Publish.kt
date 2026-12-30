@@ -214,9 +214,10 @@ class Publisher(
         journal?.save(key, "tree/${GitHub.path(branch)}")
         try { gh.call("POST", "$r/git/refs", JSONObject().put("ref", "refs/heads/$branch").put("sha", head)) }
         catch (e: Exception) {
-            val actual = try { gh.find(ref)?.let { JSONObject(it).getJSONObject("object").getString("sha") } } catch (_: Exception) { null }
+            var read = false // a failed read is not proof the branch is absent
+            val actual = try { gh.find(ref)?.let { JSONObject(it).getJSONObject("object").getString("sha") }.also { read = true } } catch (_: Exception) { null }
             // GitHub refused outright and the branch is not there: nothing happened, so a retry is allowed.
-            if (actual == null && e is ApiError && e.code in 400..499) { journal?.remove(key); throw e }
+            if (read && actual == null && e is ApiError && e.code in 400..499) { journal?.remove(key); throw e }
             if (actual != head) throw Stop("Could not confirm that GitHub created the upload branch. Check GitHub before trying again.", branchUrl)
         }
         verifyBase(branchUrl)

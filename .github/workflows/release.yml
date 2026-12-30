@@ -94,4 +94,6 @@ jobs:
           if [ "$ST" != "404" ]; then echo "FAIL: tag $TAG exists or could not be checked (status '$ST'). Raise versionName for a new release."; exit 1; fi
           awk -v v="## RepoUploader $V" '$0 ~ /^## / { f = ($0 == v); next } f' release-notes.md > /tmp/notes.md
           if ! grep -q . /tmp/notes.md; then echo "FAIL: release-notes.md has no section for $V."; exit 1; fi
-          gh release create "$TAG" "RepoUploader-Android-$V.apk" --target "$GITHUB_SHA" --title "RepoUploader Android $TAG" --notes-file /tmp/notes.md
+          # Creating the tag first pins it to the reviewed commit; this fails if anyone made it meanwhile.
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" >/dev/null
+          gh release create "$TAG" --verify-tag "RepoUploader-Android-$V.apk" --title "RepoUploader Android $TAG" --notes-file /tmp/notes.md

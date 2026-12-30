@@ -63,6 +63,18 @@ fun MainScreen(m: Model) {
                 Spacer(Modifier.height(8.dp))
                 PickRow(Glyph.FOLDER, "Folder", if (m.folder.isEmpty()) "Top folder" else "${m.folder}/", Glyph.CHEVRON, ready) { m.pop = Pop.FOLDER }
             }
+            m.repo?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    when {
+                        it.isPrivate -> "Private repository."
+                        m.mode == Mode.RELEASE -> "Public repository. Release files are visible to everyone once published."
+                        m.mode == Mode.UPLOAD -> "Public repository. Your files are visible as soon as the pull request opens."
+                        else -> "Public repository."
+                    },
+                    style = T.Caption,
+                )
+            }
         }
         Tabs(m)
         m.note?.let { Card { Text(it, style = T.Body) } }
@@ -120,11 +132,10 @@ private fun UploadPreview(m: Model) {
             m.hits.isNotEmpty() && list == null -> Text("Nothing is looked up on GitHub until the match is gone.", style = T.Caption)
             list == null -> Text("Looking at the repository\u2026", style = T.Caption)
             else -> {
-                list.take(4).forEach {
+                list.forEach {
                     Text((if (it.replaces) "Replaces " else "Adds ") + it.path, style = T.Body)
                     Text(it.summary, style = T.Caption)
                 }
-                if (list.size > 4) Text("and ${list.size - 4} more", style = T.Caption)
                 LinkRow("View changes") { m.open(Screen.CHANGES) }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(C.Outline))
                 Spacer(Modifier.height(10.dp))
@@ -169,7 +180,9 @@ private fun ReleaseCard(m: Model) {
         Spacer(Modifier.height(8.dp))
         Field(m.notes, { m.notes = it }, "Release notes", lines = 4)
         Spacer(Modifier.height(8.dp))
-        Text(if (m.files.isEmpty()) "No files attached." else Model.count(m.files.size, "file") + " will be attached.", style = T.Caption)
+        Text(if (m.files.isEmpty()) "No files attached." else Model.count(m.files.size, "file") + " will be attached:", style = T.Caption)
+        m.files.forEach { Text("${it.name} \u00b7 ${Model.size(it.size)}", style = T.Body) }
+        m.repo?.let { Text("To ${it.fullName}, from the latest ${it.defaultBranch}.", style = T.Caption) }
         if (m.existingRelease != null) {
             Spacer(Modifier.height(8.dp))
             SmallButton("Open ${m.existingRelease} on GitHub", Modifier.fillMaxWidth()) {

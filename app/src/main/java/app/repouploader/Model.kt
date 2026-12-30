@@ -62,13 +62,17 @@ class Model(
     private fun api(epoch: Long) = GitHub(transport) { freshToken(epoch) }
     @Volatile private var rulesRevision = 0L
     /** The token is asked for before every request, so work started under older blocked words cannot send anything more. */
-    private fun publisher(epoch: Long, account: Session, settings: BlockedSettings): Publisher {
+    private fun guarded(epoch: Long): GitHub {
         val revision = rulesRevision
-        val guarded = GitHub(transport) {
-            if (revision != rulesRevision) throw Stop("Blocked words changed. Check the preview again.")
+        return GitHub(transport) {
+            if (revision != rulesRevision) throw Stop("Blocked words changed. Try again.")
             freshToken(epoch)
         }
-        return Publisher(guarded, { account }, { settings.rules() }, pause, now, PublishJournal(context))
+    }
+    /** Folder paths GitHub itself has listed. Only these are ever sent back in a lookup. */
+    private val listed = mutableSetOf<String>()
+    private fun publisher(epoch: Long, account: Session, settings: BlockedSettings): Publisher {
+        return Publisher(guarded(epoch), { account }, { settings.rules() }, pause, now, PublishJournal(context))
     }
 
     var session by mutableStateOf(store.session)
@@ -278,6 +282,7 @@ class Model(
 
     private fun clearDraft() {
         previewJob?.cancel(); copyJob?.cancel(); workflowJob?.cancel(); reposJob?.cancel(); browseJob?.cancel()
+        listed.clear()
         stagingDir?.deleteRecursively(); stagingDir = null; picked.clear(); shared = false; staging = false
         approved = null; preview = null; previewError = null; hits = emptyList(); checked = false
         tag = ""; title = ""; notes = ""; existingRelease = null
@@ -341,8 +346,11 @@ class Model(
 
     fun browse(at: String) {
         val r = repo ?: return
+        browseJob?.cancel()
+        // A typed or remembered name that GitHub has not listed stays on the phone until the preview checks it.
+        if (at.isNotEmpty() && "${r.id}:$at" !in listed) { folders = emptyList(); return }
         folders = null
-        val gh = api(generation)
+        val gh = guarded(generation)
         val check = publisher(generation, session ?: return, blocked)
         browseJob?.cancel()
         browseJob = scope.launch {
@@ -352,7 +360,9 @@ class Model(
                     val raw = gh.find("/repos/${r.fullName}/contents/${GitHub.path(at)}?ref=${GitHub.seg(r.defaultBranch)}")
                     if (raw == null || !raw.startsWith("[")) emptyList() else {
                         val a = org.json.JSONArray(raw)
-                        (0 until a.length()).map { a.getJSONObject(it) }.filter { it.getString("type") == "dir" }.map { it.getString("name") }
+                        val names = (0 until a.length()).map { a.getJSONObject(it) }.filter { it.getString("type") == "dir" }.map { it.getString("name") }
+                        names.forEach { listed.add("${r.id}:${Paths.join(at, it)}") }
+                        names
                     }
                 }
             } catch (e: CancellationException) { throw e
@@ -360,9 +370,6 @@ class Model(
             catch (e: Exception) { note = message(e); emptyList() }
         }
     }
-
-    /** A typed folder stays on the phone until the preview has checked it. */
-    fun skipBrowse() { browseJob?.cancel(); folders = emptyList() }
 
     fun setTab(m: Mode) {
         if (busy) return

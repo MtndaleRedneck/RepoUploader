@@ -229,11 +229,7 @@ fun RepoSheet(m: Model) {
 fun FolderSheet(m: Model) {
     var at by remember { mutableStateOf(m.folder) }
     var typed by remember { mutableStateOf("") }
-    // Only folders GitHub itself listed are looked up; anything under a typed name stays on the phone.
-    var typedFrom by remember { mutableStateOf<String?>(null) }
-    androidx.compose.runtime.LaunchedEffect(at) {
-        if (typedFrom?.let { at == it || at.startsWith("$it/") } == true) m.skipBrowse() else m.browse(at)
-    }
+    androidx.compose.runtime.LaunchedEffect(at) { m.browse(at) }
     Sheet("Choose a folder", { m.pop = Pop.NONE }) {
         Text(if (at.isEmpty()) "Top of the repository" else "$at/", style = T.Caption)
         Spacer(Modifier.height(8.dp))
@@ -246,11 +242,7 @@ fun FolderSheet(m: Model) {
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Field(typed, { typed = it }, "New folder name", Modifier.weight(1f))
-            SmallButton("Add", Modifier.width(72.dp), enabled = typed.isNotBlank()) {
-                val next = Paths.join(at, typed.trim().trim('/'))
-                if (typedFrom == null || !at.startsWith(typedFrom!!)) typedFrom = next
-                at = next; typed = ""
-            }
+            SmallButton("Add", Modifier.width(72.dp), enabled = typed.isNotBlank()) { at = Paths.join(at, typed.trim().trim('/')); typed = "" }
         }
         Spacer(Modifier.height(8.dp))
         SmallButton("Use this folder", Modifier.fillMaxWidth(), accent = true) { m.setTargetFolder(at) }
