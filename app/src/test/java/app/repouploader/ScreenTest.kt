@@ -70,6 +70,15 @@ class ScreenTest {
         idle()
     }
 
+    @Test fun launcherIcon() {
+        val icon = app.getDrawable(R.mipmap.ic_launcher)!!
+        val b = Bitmap.createBitmap(432, 432, Bitmap.Config.ARGB_8888)
+        icon.setBounds(0, 0, 432, 432)
+        icon.draw(Canvas(b))
+        val dir = File(System.getProperty("renderDir") ?: "build/renders").apply { mkdirs() }
+        File(dir, "launcher.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
     @Test fun setupCodeAccountSettings() {
         val out = model(false)
         assertEquals(Screen.SETUP, out.screen)

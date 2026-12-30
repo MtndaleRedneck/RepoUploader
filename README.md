@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/icon.png" width="96" alt="RepoUploader icon"></p>
+
 # RepoUploader
 
 RepoUploader is an Android app for sending a file from your phone to one of your own GitHub repositories. It is under development and not ready for public use yet.

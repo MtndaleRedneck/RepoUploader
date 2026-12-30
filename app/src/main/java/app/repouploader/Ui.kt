@@ -206,6 +206,16 @@ fun HeaderTile(g: Glyph, label: String, onClick: () -> Unit) {
     }
 }
 
+/** The app's own icon, cropped the way a launcher crops it. */
+@Composable
+fun AppIcon(size: Dp) {
+    Box(Modifier.size(size).clip(RoundedCornerShape(size * 0.3f)), contentAlignment = Alignment.Center) {
+        listOf(R.drawable.ic_bg, R.drawable.ic_fg).forEach {
+            androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(it), null, Modifier.requiredSize(size * 1.5f))
+        }
+    }
+}
+
 /**
  * One screen: header, scrolling column with 14dp gaps, optional button pinned to the bottom.
  * The scroll position is saved by the caller's state holder, so backing out returns to the same spot.
@@ -221,7 +231,7 @@ fun Page(
     Column(Modifier.fillMaxSize().background(C.Bg).systemBarsPadding().imePadding()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp).height(48.dp), verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) HeaderTile(Glyph.BACK, "Back", onBack)
-            else Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(C.AccentBrush), contentAlignment = Alignment.Center) { Icon(Glyph.UP, C.OnAccent, 24.dp) }
+            else AppIcon(40.dp)
             Spacer(Modifier.width(8.dp))
             Text(title, style = T.Screen, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             trailing?.invoke()
