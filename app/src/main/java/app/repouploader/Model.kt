@@ -6,7 +6,6 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
@@ -32,7 +31,7 @@ class App : Application() {
 }
 
 enum class Screen { SETUP, TOKEN, CODE, MAIN, ACCOUNT, SETTINGS, FEEDBACK, CHANGES }
-enum class Pop { NONE, REPO, FOLDER, WORKFLOW, PASTE }
+enum class Pop { NONE, REPO, FOLDER, WORKFLOW, PASTE, CONFIRM_UPLOAD, CONFIRM_RELEASE }
 enum class Mode(val label: String) { UPLOAD("Upload file"), RELEASE("New release"), WORKFLOW("Run workflow") }
 
 data class FilePreview(val path: String, val replaces: Boolean, val summary: String, val diff: List<DiffLine>?)
@@ -64,9 +63,11 @@ class Model(
     /** The token is asked for before every request, so work started under older blocked words cannot send anything more. */
     private fun guarded(epoch: Long): GitHub {
         val revision = rulesRevision
+        fun same() { if (revision != rulesRevision) throw Stop("Blocked words changed. Try again.") }
         return GitHub(transport) {
-            if (revision != rulesRevision) throw Stop("Blocked words changed. Try again.")
-            freshToken(epoch)
+            same()
+            // A token refresh can take a while, so the words are checked again just before the request goes.
+            freshToken(epoch).also { same() }
         }
     }
     /** Folder paths GitHub itself has listed. Only these are ever sent back in a lookup. */
@@ -100,9 +101,11 @@ class Model(
     private var stagingDir: File? = null
     var staging by mutableStateOf(false)
         private set
-    private var approved: PublishPlan? = null
+    var approved by mutableStateOf<PublishPlan?>(null)
+        private set
+    var releasePlan by mutableStateOf<ReleasePlan?>(null)
+        private set
     private var runId = 0L
-    private var workflowAt: String? = null
     /** True when the current files arrived through Share. */
     var shared by mutableStateOf(false)
         private set
@@ -129,11 +132,8 @@ class Model(
         private set
     var workflow by mutableStateOf<Workflow?>(null)
         private set
-    var inputs by mutableStateOf<List<Input>?>(null)
-        private set
     var workflowError by mutableStateOf<String?>(null)
         private set
-    val values = mutableStateMapOf<String, String>()
 
     var code by mutableStateOf<DeviceCode?>(null)
         private set
@@ -171,7 +171,17 @@ class Model(
 
     fun setAccent(c: Color) { C.picked = c; store.accent = c.toArgb() }
     fun setVibrate(v: Boolean) { Feel.vibrate = v; store.vibrate = v }
-    fun saveBlocked(b: BlockedSettings) { if (busy) return; if (b != blocked) rulesRevision++; blocked = b; store.blocked = b; refreshPreview() }
+    fun saveBlocked(b: BlockedSettings) {
+        if (busy) return
+        if (b != blocked) { rulesRevision++; browseJob?.cancel(); folders = null; dropReview() }
+        blocked = b; store.blocked = b; refreshPreview()
+    }
+
+    /** Forgets a release review and closes either review sheet. */
+    private fun dropReview() {
+        releasePlan = null
+        if (pop == Pop.CONFIRM_UPLOAD || pop == Pop.CONFIRM_RELEASE) pop = Pop.NONE
+    }
 
     /** Reads an imported or pasted list. Returns a message for the user. */
     fun importList(text: String, name: String): String {
@@ -284,10 +294,10 @@ class Model(
         previewJob?.cancel(); copyJob?.cancel(); workflowJob?.cancel(); reposJob?.cancel(); browseJob?.cancel()
         listed.clear()
         stagingDir?.deleteRecursively(); stagingDir = null; picked.clear(); shared = false; staging = false
-        approved = null; preview = null; previewError = null; hits = emptyList(); checked = false
+        approved = null; releasePlan = null; preview = null; previewError = null; hits = emptyList(); checked = false
         tag = ""; title = ""; notes = ""; existingRelease = null
         mode = Mode.UPLOAD; folders = null; reposBusy = false; task = Task.Idle
-        workflows = null; workflow = null; inputs = null; values.clear(); workflowError = null; note = null
+        workflows = null; workflow = null; workflowError = null; note = null
     }
 
     fun signOut() {
@@ -329,7 +339,7 @@ class Model(
         folder = store.folder(r.fullName)
         task = Task.Idle
         existingRelease = null
-        workflows = null; workflow = null; inputs = null; values.clear(); workflowError = null
+        workflows = null; workflow = null; workflowError = null
         refreshPreview()
         if (mode == Mode.WORKFLOW) loadWorkflows()
     }
@@ -397,6 +407,7 @@ class Model(
         picked.clear(); shared = false; task = Task.Idle
         approved = null; preview = null; previewError = null; hits = emptyList(); checked = false
         note = null
+        dropReview()
         if (uris.size > 20) { staging = false; note = "Choose at most 20 files at once."; return }
         val root = File(context.noBackupFilesDir, "staged")
         val dir = File(root, java.util.UUID.randomUUID().toString())
@@ -445,6 +456,7 @@ class Model(
     fun refreshPreview() {
         previewJob?.cancel()
         approved = null; preview = null; previewError = null; hits = emptyList(); checked = false
+        dropReview()
         val r = repo ?: return
         val account = session ?: return
         if (staging || files.isEmpty() || mode != Mode.UPLOAD) return
@@ -489,6 +501,17 @@ class Model(
 
     // --- publish
 
+    private fun failed(e: Exception): Task.Failed = when (e) {
+        is BlockedFound -> { hits = e.hits; checked = true; Task.Failed("Blocked words found. Nothing was sent.", null) }
+        is PreviewChanged -> {
+            approved = null; preview = null; previewError = "This preview is out of date."
+            Task.Failed(e.message!!, e.url)
+        }
+        is ReleaseExists -> { existingRelease = e.tag; Task.Failed(e.message!!, null) }
+        is Stop -> Task.Failed(e.message!!, e.url)
+        else -> Task.Failed(message(e), null)
+    }
+
     private fun run(block: (progress: (Step?, String) -> Unit) -> Pair<String, String>, link: String = "View on GitHub", after: () -> Unit = {}) {
         if (busy || staging) return
         val id = ++runId
@@ -501,39 +524,64 @@ class Model(
                 val done = withContext(io) { block { s, m -> scope.launch { if (id == runId && task is Task.Running) task = Task.Running(s, m) } } }
                 if (epoch == generation) after()
                 Task.Done(done.first, done.second, link)
-            } catch (e: BlockedFound) {
-                hits = e.hits; checked = true
-                Task.Failed("Blocked words found. Nothing was sent.", null)
-            } catch (e: PreviewChanged) {
-                approved = null; preview = null; previewError = "This preview is out of date."
-                Task.Failed(e.message!!, e.url)
-            } catch (e: ReleaseExists) {
-                existingRelease = e.tag
-                Task.Failed(e.message!!, null)
-            } catch (e: Stop) {
-                Task.Failed(e.message!!, e.url)
-            } catch (e: Exception) {
-                Task.Failed(message(e), null)
-            }
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) { failed(e) }
             if (epoch == generation) task = result
         }
+    }
+
+    private fun current(plan: PublishPlan) = plan.repo == repo && plan.folder == folder && plan.files.map { it.picked } == files.toList()
+
+    /** Shows the full list of what would be sent. Nothing is written to GitHub yet. */
+    fun reviewUpload() {
+        val plan = approved ?: return
+        if (busy || staging || !current(plan)) return
+        task = Task.Idle
+        pop = Pop.CONFIRM_UPLOAD
     }
 
     fun publish() {
         val plan = approved ?: return
         val account = session ?: return
-        if (plan.repo != repo || plan.folder != folder || plan.files.map { it.picked } != files.toList()) return
+        if (!current(plan)) return
+        pop = Pop.NONE
         val pub = publisher(generation, account, blocked)
         run({ progress -> pub.upload(plan) { s, m -> progress(s, m) } }, "Open pull request")
     }
 
-    fun publishRelease() {
+    /** Checks the release and fixes its commit, then shows it for approval. Nothing is written yet. */
+    fun reviewRelease() {
         val r = repo ?: return
         val account = session ?: return
-        val pub = publisher(generation, account, blocked)
+        if (busy || staging) return
+        val epoch = generation
+        val pub = publisher(epoch, account, blocked)
         val chosen = files.toList()
         val (t, n, body) = Triple(tag, title, notes)
-        run({ progress -> "Release published." to pub.release(r, t, n, body, chosen) { progress(null, it) } }) { tag = ""; title = ""; notes = "" }
+        releasePlan = null
+        note = null
+        existingRelease = null
+        task = Task.Running(null, "Checking the release")
+        scope.launch {
+            val result: Task = try {
+                val plan = withContext(io) { pub.prepareRelease(r, t, n, body, chosen) }
+                if (epoch == generation) { releasePlan = plan; pop = Pop.CONFIRM_RELEASE }
+                Task.Idle
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) { failed(e) }
+            if (epoch == generation) task = result
+        }
+    }
+
+    fun publishRelease() {
+        val plan = releasePlan ?: return
+        val account = session ?: return
+        if (busy || staging || plan.repo != repo || plan.files != files.toList()) return
+        pop = Pop.NONE
+        releasePlan = null
+        val pub = publisher(generation, account, blocked)
+        val done = "Draft release ready for commit ${plan.base.take(7)}. Check it on GitHub before you tap Publish there, and don't publish if the tag ${plan.tag} was made by something else."
+        run({ progress -> done to pub.release(plan) { progress(null, it) } }, "Open draft release") { tag = ""; title = ""; notes = "" }
     }
 
     fun loadWorkflows() {
@@ -550,40 +598,7 @@ class Model(
 
     fun selectWorkflow(w: Workflow) {
         pop = Pop.NONE
-        val r = repo ?: return
-        workflow = w; inputs = null; values.clear(); workflowError = null; task = Task.Idle
-        val gh = api(generation)
-        workflowJob?.cancel()
-        workflowJob = scope.launch {
-            try {
-                val (at, list) = withContext(io) { val head = Workflows.head(gh, r); head to Workflows.load(gh, r, w, head) }
-                workflowAt = at
-                if (list == null) workflowError = "This workflow has no manual run, so it cannot be started here."
-                else {
-                    list.forEach { values[it.name] = it.default.ifEmpty { if (it.type == "boolean") "false" else if (it.type == "choice") it.options.firstOrNull().orEmpty() else "" } }
-                    inputs = list
-                }
-            } catch (e: CancellationException) { throw e
-            } catch (e: Exception) { workflowError = message(e) }
-        }
-    }
-
-    fun runWorkflow() {
-        val r = repo ?: return
-        val w = workflow ?: return
-        val v = values.toMap()
-        val at = workflowAt ?: return
-        val epoch = generation
-        val account = session ?: return
-        val pub = publisher(epoch, account, blocked)
-        val gh = api(epoch)
-        run({ _ ->
-            pub.check(v.entries.map { "Input ${it.key}" to it.value }, emptyList())
-            gh.verifyRepo(r)
-            if (Workflows.head(gh, r) != at) throw Stop("The repository changed since you opened this workflow. Choose the workflow again.")
-            Workflows.run(gh, r, w, v)
-            "${w.name} started." to "https://github.com/${r.fullName}/actions/workflows/${GitHub.seg(w.path.substringAfterLast('/'))}"
-        })
+        workflow = w; workflowError = null; task = Task.Idle
     }
 
     companion object {

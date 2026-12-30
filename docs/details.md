@@ -5,19 +5,19 @@
 ## Signing in
 
 - **Sign in with GitHub.** The app shows a short code. You enter it on GitHub and approve the RepoUploader GitHub App, choosing all repositories or only the ones you pick.
-- **Or use a token.** Paste a GitHub token that can change contents, pull requests, actions and workflows on your repositories.
+- **Or use a token.** Paste a GitHub token that can change contents and pull requests on your repositories, and read Actions, checks and statuses.
 
-The GitHub App asks to read and change code, pull requests, Actions and workflow files, and to read check results.
+The GitHub App asks to read and change code and pull requests, and to read Actions and check results. It cannot add or change workflow files.
 
 ## What it does
 
-- **Upload a file.** Pick a repository and folder, see what changes, then open a pull request. The app makes a temporary branch and waits for the checks. You review and merge the pull request on GitHub. The app never changes the main branch.
-- **Releases.** Create a release with files attached, under a new tag. It stays a draft until its files are in. To change an existing release, use GitHub.
-- **Workflows.** Run any workflow that allows a manual start. If the repository changed since you opened it, choose it again.
+- **Upload a file.** Pick a repository and folder, see what changes, check the full list, then open a pull request. Files go to GitHub as soon as you agree, so in a public repository they can be seen before the pull request opens. The app makes a temporary branch and waits for the checks. You review and merge the pull request on GitHub. The app never changes the main branch.
+- **Releases.** Pick a new tag. You check the repository, commit, notes and file list, then the app creates a draft release, uploads the files and reads the draft back. You check it and publish it on GitHub. File names cannot have spaces.
+- **Workflows.** Pick one and the app opens its page on GitHub, where you run it.
 
 ## Privacy
 
-- The app talks only to GitHub.
+- The app talks to GitHub. The one other thing is the optional private feedback form: if you tap it, your browser opens a Google Form filled with your message, app version, Android version and phone model. Nothing is filed until you submit it.
 - Your sign-in and blocked words are stored encrypted with a key held in Android Keystore, and are left out of phone backups.
 - Commits use your GitHub no-reply address.
 - Blocked words are off by default. When on, a match in a file, file name, commit message or release text stops the publish before anything is sent. You can type words or import a list: one word per line, or tab-separated lines of level, group, name and pattern, where `ALLOW` lines excuse a match.

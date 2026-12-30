@@ -17,7 +17,12 @@ class FakeGitHub : Transport {
     var tagSha: String? = null
     var requiredCheck: String? = null
     private var branch = ""
-    private var draft = true
+    private var draft: JSONObject? = null
+    var renameAssets = false
+    var failPr = false
+    var repoPrivate = false
+    var defaultBranch = "main"
+    var onTokenRefresh: () -> Unit = {}
     private val assets = JSONArray()
     var existing: String? = null
     private var commits = 0
@@ -30,15 +35,17 @@ class FakeGitHub : Transport {
         fun ok(o: Any) = Res(200, o.toString())
         fun obj(vararg p: Pair<String, Any>) = JSONObject().apply { p.forEach { put(it.first, it.second) } }
         val r = "/repos/me/demo"
-        val repo = obj("id" to 23, "full_name" to "me/demo", "default_branch" to "main", "private" to false, "pushed_at" to "2")
+        val repo = obj("id" to 23, "full_name" to "me/demo", "default_branch" to defaultBranch, "private" to repoPrivate, "pushed_at" to "2")
         fun pr(head: String) = obj("number" to 4, "base" to obj("sha" to base, "ref" to "main", "repo" to repo),
             "head" to obj("sha" to head, "ref" to branch, "repo" to repo))
         return when {
             path == "/login/device/code" -> ok(obj("device_code" to "d", "user_code" to "WDJB-MJHT", "interval" to 5, "expires_in" to 900))
+            path == "/login/oauth/access_token" && req.body.orEmpty().contains("refresh_token") -> {
+                onTokenRefresh()
+                ok(obj("access_token" to "t2", "refresh_token" to "r2", "expires_in" to 28800))
+            }
             path == "/login/oauth/access_token" -> ok(obj("error" to "authorization_pending"))
             path == "$r/actions/workflows" -> ok(obj("workflows" to JSONArray().put(obj("id" to 3, "name" to "Release", "path" to ".github/workflows/release.yml", "state" to "active"))))
-            path == "$r/contents/.github/workflows/release.yml" -> ok(obj("content" to Base64.getEncoder().encodeToString("on:\n  workflow_dispatch:\n    inputs:\n      publish:\n        description: Publish the release\n        type: boolean\n".toByteArray())))
-            key == "POST $r/actions/workflows/3/dispatches" -> Res(204, "")
             path == "/user" -> ok(obj("login" to "me", "id" to 7))
             path == "/user/installations" -> ok(obj("installations" to JSONArray().put(obj("id" to 1))))
             path == "/user/installations/1/repositories" -> ok(obj("repositories" to JSONArray().put(repo)))
@@ -60,6 +67,8 @@ class FakeGitHub : Transport {
             path == "$r/git/trees" -> ok(obj("sha" to "tree1"))
             path == "$r/git/commits" -> ok(obj("sha" to "head${++commits}"))
             key == "POST $r/git/refs" -> { branch = JSONObject(req.body!!).getString("ref").removePrefix("refs/heads/"); ok(obj("ref" to branch)) }
+            key == "POST $r/pulls" && failPr -> Res(500, "{}")
+            key == "GET $r/pulls" -> ok(JSONArray())
             key == "POST $r/pulls" || path == "$r/pulls/4" -> ok(pr("head$commits"))
             path == "$r/actions/runs" -> {
                 val a = JSONArray()
@@ -70,14 +79,16 @@ class FakeGitHub : Transport {
             path.endsWith("/status") -> ok(obj("total_count" to 0, "statuses" to JSONArray(), "state" to "pending"))
             path == "$r/releases/tags/v1" -> Res(404, "{}")
             key == "GET $r/releases" -> ok(JSONArray())
-            key == "POST $r/releases" -> ok(obj("id" to 9))
+            key == "POST $r/releases" -> {
+                draft = JSONObject(req.body!!)
+                ok(obj("id" to 9, "html_url" to "https://github.com/me/demo/releases/tag/untagged-1"))
+            }
             key == "GET $r/releases/9/assets" -> ok(assets)
             key == "POST $r/releases/9/assets" -> {
-                assets.put(obj("name" to req.url.substringAfter("?name="), "state" to "uploaded", "size" to req.file!!.length(), "digest" to "sha256:" + sha256(req.file)))
+                assets.put(obj("name" to req.url.substringAfter("?name=") + if (renameAssets) ".renamed" else "", "state" to "uploaded", "size" to req.file!!.length(), "digest" to "sha256:" + sha256(req.file)))
                 Res(201, "{}")
             }
-            key == "PATCH $r/releases/9" -> { draft = false; tagSha = base; ok(obj()) }
-            key == "GET $r/releases/9" -> ok(obj("tag_name" to "v1", "draft" to draft))
+            key == "GET $r/releases/9" -> ok(draft!!)
             else -> Res(404, obj("message" to "Not Found: $key").toString())
         }
     }

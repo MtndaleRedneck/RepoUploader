@@ -102,12 +102,42 @@ class ScreenTest {
         m.pop = Pop.REPO; shoot(m, "picker"); m.pop = Pop.NONE
         m.open(Screen.CHANGES); shoot(m, "changes"); m.back()
         fake.checkConclusion = "success"
+        m.reviewUpload()
+        assertEquals(Pop.CONFIRM_UPLOAD, m.pop)
+        shoot(m, "confirm-upload")
+        assertTrue(fake.log.none { it.startsWith("POST") })
         m.publish()
         repeat(20) { idle() }
         shadowOf(Looper.getMainLooper()).idle()
         for (i in 0 until 100) { if (m.task is Task.Done || m.task is Task.Failed) break; Thread.sleep(200); idle() }
         assertTrue(m.task.toString(), m.task is Task.Done)
         shoot(m, "published")
+    }
+
+    @Test fun releaseIsReviewedBeforeAnythingIsWritten() {
+        val m = model(true)
+        share(m, "app-1.0.apk", "x")
+        m.setTab(Mode.RELEASE); m.tag = "v1"; m.notes = "First version."; idle()
+        m.reviewRelease(); idle()
+        assertEquals(Pop.CONFIRM_RELEASE, m.pop)
+        assertEquals("base0", m.releasePlan?.base)
+        assertTrue(fake.log.none { it.startsWith("POST") })
+        shoot(m, "confirm-release")
+        m.publishRelease(); idle()
+        assertTrue(m.task.toString(), m.task is Task.Done)
+        shoot(m, "release-done")
+    }
+
+    @Test fun newBlockedWordsDuringATokenRefreshStopTheBrowse() {
+        val store = Store(app, Plain)
+        store.session = Session("old", "r", 1, "me", 7, true)
+        store.lastRepo = "me/demo"
+        store.repos = listOf(Repo("me/demo", "main", false, "", 23))
+        val m = Model(app, store, fake, Dispatchers.Main, Dispatchers.Main)
+        fake.onTokenRefresh = { m.saveBlocked(BlockedSettings(true, listOf("Anytown"))) }
+        m.browse("")
+        idle()
+        assertTrue(fake.log.toString(), fake.log.none { it.contains("/contents/") })
     }
 
     @Test fun blockedWordsAndOtherTabs() {
@@ -117,9 +147,6 @@ class ScreenTest {
         shoot(m, "blocked")
         m.setTab(Mode.RELEASE); m.tag = "v1.0"; idle(); shoot(m, "release")
         m.setTab(Mode.WORKFLOW); idle(); m.selectWorkflow(m.workflows!!.single()); idle(); shoot(m, "workflow")
-        assertEquals("publish", m.inputs!!.single().name)
-        m.runWorkflow(); idle()
-        assertTrue(m.task.toString(), m.task is Task.Done)
-        assertTrue(fake.bodies.getValue("POST /repos/me/demo/actions/workflows/3/dispatches").contains("\"ref\":\"main\""))
+        assertEquals("Release", m.workflow?.name)
     }
 }

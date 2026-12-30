@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 fun MainScreen(m: Model) {
+    val context = LocalContext.current
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { m.take(it) }
     val repo = m.repo
     val ready = repo != null && !m.busy && !m.staging
@@ -30,11 +31,14 @@ fun MainScreen(m: Model) {
         pinned = {
             when (m.mode) {
                 Mode.UPLOAD -> BigButton(
-                    if (m.busy) "Working\u2026" else "Open pull request",
+                    if (m.busy) "Working\u2026" else "Review upload",
                     enabled = ready && m.files.isNotEmpty() && m.preview != null && m.hits.isEmpty() && m.task !is Task.Done,
-                ) { m.publish() }
-                Mode.RELEASE -> BigButton(if (m.busy) "Publishing\u2026" else "Publish release", ready && m.tag.isNotBlank()) { m.publishRelease() }
-                Mode.WORKFLOW -> BigButton(if (m.busy) "Starting\u2026" else "Run workflow", ready && m.inputs != null && m.inputs!!.all { !it.required || !m.values[it.name].isNullOrBlank() }) { m.runWorkflow() }
+                ) { m.reviewUpload() }
+                Mode.RELEASE -> BigButton(if (m.busy) "Working\u2026" else "Review release", ready && m.tag.isNotBlank()) { m.reviewRelease() }
+                Mode.WORKFLOW -> BigButton("Open on GitHub", ready && m.workflow != null) {
+                    val r = m.repo; val w = m.workflow
+                    if (r != null && w != null) context.browse(Workflows.page(r, w))
+                }
             }
         },
     ) {
@@ -69,7 +73,7 @@ fun MainScreen(m: Model) {
                     when {
                         it.isPrivate -> "Private repository."
                         m.mode == Mode.RELEASE -> "Public repository. Release files are visible to everyone once published."
-                        m.mode == Mode.UPLOAD -> "Public repository. Your files are visible as soon as the pull request opens."
+                        m.mode == Mode.UPLOAD -> "Public repository. Files can be seen as soon as they are sent, before the pull request opens."
                         else -> "Public repository."
                     },
                     style = T.Caption,
@@ -182,7 +186,7 @@ private fun ReleaseCard(m: Model) {
         Spacer(Modifier.height(8.dp))
         Text(if (m.files.isEmpty()) "No files attached." else Model.count(m.files.size, "file") + " will be attached:", style = T.Caption)
         m.files.forEach { Text("${it.name} \u00b7 ${Model.size(it.size)}", style = T.Body) }
-        m.repo?.let { Text("To ${it.fullName}, from the latest ${it.defaultBranch}.", style = T.Caption) }
+        m.repo?.let { Text("To ${it.fullName}, from ${it.defaultBranch}.", style = T.Caption) }
         if (m.existingRelease != null) {
             Spacer(Modifier.height(8.dp))
             SmallButton("Open ${m.existingRelease} on GitHub", Modifier.fillMaxWidth()) {
@@ -200,31 +204,8 @@ private fun WorkflowCard(m: Model) {
             if (m.workflows == null) m.loadWorkflows()
         }
         m.workflowError?.let { Spacer(Modifier.height(8.dp)); Text(it, style = T.Body.copy(color = C.Danger)) }
-        if (m.workflow != null && m.inputs == null && m.workflowError == null) { Spacer(Modifier.height(8.dp)); Text("Loading\u2026", style = T.Caption) }
-        m.inputs?.forEach { input ->
-            Spacer(Modifier.height(10.dp))
-            val value = m.values[input.name].orEmpty()
-            val label = input.description.ifEmpty { input.name } + if (input.required) " (required)" else ""
-            when (input.type) {
-                "boolean" -> Press(Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = Flat, onClick = { m.values[input.name] = (value != "true").toString() }) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(label, style = T.Body, modifier = Modifier.weight(1f))
-                        Spacer(Modifier.width(12.dp))
-                        Switch(value == "true")
-                    }
-                }
-                "choice" -> {
-                    Text(label, style = T.Caption)
-                    input.options.forEach { o -> SheetRow(o, o == value, null) { m.values[input.name] = o } }
-                }
-                else -> {
-                    Text(label, style = T.Caption)
-                    Spacer(Modifier.height(4.dp))
-                    Field(value, { m.values[input.name] = it }, input.name)
-                }
-            }
-        }
-        if (m.inputs != null) { Spacer(Modifier.height(8.dp)); Text("Runs on ${m.repo?.defaultBranch}. A change made the moment you tap would be included.", style = T.Caption) }
+        Spacer(Modifier.height(8.dp))
+        Text("GitHub opens. Tap Run workflow there and fill in anything it asks.", style = T.Caption)
     }
 }
 

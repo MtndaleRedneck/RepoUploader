@@ -56,9 +56,19 @@ class CoreFlowTest {
             see("release-notes.md")
             see("lines added")
             shot("1-preview")
-            device.findObject(By.text("Open pull request")).click()
+            device.findObject(By.text("Review upload")).click()
+            see("Check before sending")
+            shot("2-confirm")
+            see("Send and open pull request")
+            var tries = 0
+            while (tries++ < 4 && device.wait(Until.hasObject(By.textContains("Scroll to the end")), 2_000)) {
+                val x = device.displayWidth / 2
+                device.swipe(x, device.displayHeight * 2 / 3, x, device.displayHeight / 3, 20)
+            }
+            device.waitForIdle()
+            device.findObject(By.text("Send and open pull request")).click()
             see("The checks seen so far passed")
-            shot("2-published")
+            shot("3-published")
         }
         assertFalse(fake.log.any { it.startsWith("PATCH") })
     }

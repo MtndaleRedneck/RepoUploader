@@ -8,6 +8,8 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -55,6 +57,8 @@ fun Root(m: Model) {
             Pop.FOLDER -> FolderSheet(m)
             Pop.WORKFLOW -> WorkflowSheet(m)
             Pop.PASTE -> PasteSheet(m)
+            Pop.CONFIRM_UPLOAD -> ConfirmUploadSheet(m)
+            Pop.CONFIRM_RELEASE -> ConfirmReleaseSheet(m)
             Pop.NONE -> {}
         }
     }
@@ -137,7 +141,7 @@ fun TokenScreen(m: Model) {
     var token by remember { mutableStateOf("") }
     Page("Token and blocked words", { m.back() }, pinned = { BigButton(if (m.signingIn) "Checking..." else "Sign in", token.isNotBlank() && !m.signingIn) { m.useToken(token) } }) {
         Card("GitHub token") {
-            Text("A token that can change the repositories you publish to: contents, pull requests, actions and workflows, plus read access to checks and statuses. It is stored encrypted on this phone.", style = T.Body)
+            Text("A token that can change the repositories you publish to: contents and pull requests, plus read access to Actions, checks and statuses. It is stored encrypted on this phone.", style = T.Body)
             Spacer(Modifier.height(10.dp))
             Field(token, { token = it }, "Paste the token", secret = true)
             m.signInError?.let { Spacer(Modifier.height(8.dp)); Text(it, style = T.Body.copy(color = C.Danger)) }
@@ -256,6 +260,77 @@ fun WorkflowSheet(m: Model) {
         val list = m.workflows
         if (list.isNullOrEmpty()) Text(if (list == null) m.workflowError ?: "Loading\u2026" else "This repository has no workflows.", style = T.Caption, modifier = Modifier.padding(vertical = 12.dp))
         LazyColumn(Modifier.weight(1f, fill = false)) { items(list.orEmpty()) { w -> SheetRow(w.name, w.id == m.workflow?.id, Glyph.FILE) { m.selectWorkflow(w) } } }
+    }
+}
+
+/** The whole list of what is about to be sent. The button works once all of it has been on screen. */
+@Composable
+private fun ColumnScope.Manifest(action: String, onConfirm: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val scroll = rememberScrollState()
+    Column(Modifier.weight(1f, fill = false).verticalScroll(scroll), content = content)
+    Spacer(Modifier.height(10.dp))
+    // maxValue is Int.MAX_VALUE until the list has been measured.
+    val seen = scroll.maxValue != Int.MAX_VALUE && scroll.value >= scroll.maxValue
+    var read by remember { mutableStateOf(false) }
+    if (seen) read = true
+    if (!read) {
+        Text("Scroll to the end of the list to continue.", style = T.Caption)
+        Spacer(Modifier.height(8.dp))
+    }
+    BigButton(action, read, onConfirm)
+    Spacer(Modifier.height(8.dp))
+}
+
+@Composable
+private fun Detail(label: String, value: String) {
+    Text(label, style = T.Caption)
+    Text(value, style = T.Strong)
+    Spacer(Modifier.height(8.dp))
+}
+
+@Composable
+fun ConfirmUploadSheet(m: Model) {
+    val plan = m.approved ?: return
+    Sheet("Check before sending", { m.pop = Pop.NONE }) {
+        Text(
+            if (plan.repo.isPrivate) "These files go to GitHub as soon as you tap."
+            else "This repository is public. These files go to GitHub as soon as you tap, and anyone can see them, even before the pull request opens.",
+            style = T.Body.copy(color = if (plan.repo.isPrivate) C.Text else C.Danger),
+        )
+        Spacer(Modifier.height(10.dp))
+        Manifest("Send and open pull request", { m.publish() }) {
+            Detail("Repository", plan.repo.fullName)
+            Detail("Pull request into", plan.repo.defaultBranch)
+            Detail("Commit message", plan.message)
+            Text(Model.count(plan.files.size, "file"), style = T.Caption)
+            plan.files.forEach {
+                Text(it.path, style = T.Strong)
+                Text((if (it.old != null) "Replaces a file, " else "New file, ") + Model.size(it.picked.size), style = T.Caption)
+                Spacer(Modifier.height(4.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun ConfirmReleaseSheet(m: Model) {
+    val plan = m.releasePlan ?: return
+    Sheet("Check the draft release", { m.pop = Pop.NONE }) {
+        Text("The files go to GitHub as soon as you tap. The release stays a draft until you publish it there.", style = T.Body)
+        Spacer(Modifier.height(10.dp))
+        Manifest("Create draft release", { m.publishRelease() }) {
+            Detail("Repository", plan.repo.fullName)
+            Detail("From ${plan.repo.defaultBranch} at commit", plan.base.take(12))
+            Detail("Tag", plan.tag)
+            Detail("Title", plan.name)
+            Detail("Release notes", plan.notes.ifBlank { "None" })
+            Text(if (plan.files.isEmpty()) "No files attached" else Model.count(plan.files.size, "file"), style = T.Caption)
+            plan.files.forEach {
+                Text(it.name, style = T.Strong)
+                Text(Model.size(it.size), style = T.Caption)
+                Spacer(Modifier.height(4.dp))
+            }
+        }
     }
 }
 
