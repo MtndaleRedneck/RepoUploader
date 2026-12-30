@@ -57,6 +57,10 @@ class ScreenTest {
         val v = activity.window.decorView
         val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
         v.draw(Canvas(b))
+        // Layout runs on draw here, so anything that reacts to measured sizes needs a second pass.
+        idle()
+        b.eraseColor(0)
+        v.draw(Canvas(b))
         val dir = File(System.getProperty("renderDir") ?: "build/renders").apply { mkdirs() }
         File(dir, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
         controller.pause().stop().destroy()

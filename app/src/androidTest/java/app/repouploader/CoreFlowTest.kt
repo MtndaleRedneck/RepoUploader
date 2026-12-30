@@ -31,7 +31,7 @@ class CoreFlowTest {
 
     private fun see(text: String) = assertNotNull("Not on screen: $text", device.wait(Until.findObject(By.textContains(text)), 20_000))
 
-    @Test fun shareAFileAndPublishIt() {
+    private fun launchShared(): Pair<FakeGitHub, Intent> {
         val fake = FakeGitHub().apply { existing = "one\ntwo\n" }
         val store = Store(context, KeystoreSealer())
         store.session = Session("test-token", null, 0, "me", 7, true)
@@ -52,6 +52,43 @@ class CoreFlowTest {
 
         val intent = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_SEND).setType("text/markdown")
             .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        return fake to intent
+    }
+
+    private fun swipeToEndOfList() {
+        var tries = 0
+        while (tries++ < 8 && device.wait(Until.hasObject(By.textContains("Scroll to the end")), 2_000)) {
+            val x = device.displayWidth / 2
+            device.swipe(x, device.displayHeight * 2 / 3, x, device.displayHeight / 3, 20)
+        }
+        device.waitForIdle()
+    }
+
+    @Test fun aLongReleaseMustBeReadToTheEnd() {
+        val (fake, intent) = launchShared()
+        ActivityScenario.launch<MainActivity>(intent).use {
+            see("release-notes.md")
+            instrumentation.runOnMainSync {
+                val m = (context.applicationContext as App).model
+                m.setTab(Mode.RELEASE); m.tag = "v1"; m.notes = (1..60).joinToString("\n") { n -> "Change $n" }
+            }
+            see("Review release")
+            device.findObject(By.text("Review release")).click()
+            see("Check the draft release")
+            see("Scroll to the end")
+            device.findObject(By.text("Create draft release")).click()
+            device.waitForIdle()
+            assertTrue(fake.log.none { line -> line.startsWith("POST") })
+            shot("4-long-list")
+            swipeToEndOfList()
+            device.findObject(By.text("Create draft release")).click()
+            see("Draft release ready")
+            shot("5-draft")
+        }
+    }
+
+    @Test fun shareAFileAndPublishIt() {
+        val (fake, intent) = launchShared()
         ActivityScenario.launch<MainActivity>(intent).use {
             see("release-notes.md")
             see("lines added")
@@ -60,12 +97,7 @@ class CoreFlowTest {
             see("Check before sending")
             shot("2-confirm")
             see("Send and open pull request")
-            var tries = 0
-            while (tries++ < 4 && device.wait(Until.hasObject(By.textContains("Scroll to the end")), 2_000)) {
-                val x = device.displayWidth / 2
-                device.swipe(x, device.displayHeight * 2 / 3, x, device.displayHeight / 3, 20)
-            }
-            device.waitForIdle()
+            swipeToEndOfList()
             device.findObject(By.text("Send and open pull request")).click()
             see("The checks seen so far passed")
             shot("3-published")
