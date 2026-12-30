@@ -19,6 +19,7 @@ class FakeGitHub : Transport {
     private var branch = ""
     private var draft: JSONObject? = null
     var renameAssets = false
+    var publishedAfter = -1
     var failPr = false
     var repoPrivate = false
     var defaultBranch = "main"
@@ -88,7 +89,7 @@ class FakeGitHub : Transport {
                 assets.put(obj("name" to req.url.substringAfter("?name=") + if (renameAssets) ".renamed" else "", "state" to "uploaded", "size" to req.file!!.length(), "digest" to "sha256:" + sha256(req.file)))
                 Res(201, "{}")
             }
-            key == "GET $r/releases/9" -> ok(draft!!)
+            key == "GET $r/releases/9" -> ok(JSONObject(draft!!.toString()).put("draft", publishedAfter < 0 || assets.length() < publishedAfter))
             else -> Res(404, obj("message" to "Not Found: $key").toString())
         }
     }

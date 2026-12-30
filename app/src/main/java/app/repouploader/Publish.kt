@@ -392,13 +392,25 @@ class Publisher(
         // The draft's own page, only if GitHub gave one inside this repository.
         val url = draft.optString("html_url").takeIf { it.startsWith("https://github.com/${repo.fullName}/releases/") } ?: listUrl
         addAssets(repo, id, plan.files, url, progress)
-        verifyDraft(plan, id, url)
-        return url
+        return verifyDraft(plan, id, url)
     }
 
-    /** Reads the draft back from GitHub. Anything missing, changed or unclear means it is not ready. */
-    private fun verifyDraft(plan: ReleasePlan, id: Long, url: String) {
+    /**
+     * Stops filling a release that is no longer a draft. GitHub can't lock a draft, so a publish that lands
+     * during an upload can't be prevented. The user is told that before agreeing.
+     */
+    private fun requireStillDraft(repo: Repo, id: Long, url: String) {
+        val draft = try { gh.get("/repos/${repo.fullName}/releases/$id").getBoolean("draft") }
+        catch (e: Stop) { throw Stop(e.message!!, url) }
+        catch (e: Exception) { throw Stop("Could not confirm the release is still a draft, so nothing more was sent. Check it on GitHub.", url) }
+        if (!draft) throw Stop(PUBLISHED_EARLY, url)
+    }
+
+    /** Reads the draft back from GitHub and returns its page. Anything missing, changed or unclear means it is not ready. */
+    private fun verifyDraft(plan: ReleasePlan, id: Long, url: String): String {
         val stopped = "GitHub's draft doesn't match what you reviewed, so don't publish it yet. Check it on GitHub."
+        var page = url
+        var published = false
         val same = try {
             val r = "/repos/${plan.repo.fullName}"
             val d = gh.get("$r/releases/$id")
@@ -407,13 +419,17 @@ class Publisher(
                 listOf(it.getString("name"), it.optString("state"), it.optLong("size", -1).toString(), it.optString("digest"))
             }.sortedBy { it[0] }
             val wanted = plan.files.mapIndexed { i, f -> listOf(f.name, "uploaded", f.size.toString(), "sha256:" + plan.hashes[i]) }.sortedBy { it[0] }
+            published = !d.getBoolean("draft")
+            d.optString("html_url").takeIf { it.startsWith("https://github.com/${plan.repo.fullName}/releases/") }?.let { page = it }
             fun text(s: String) = s.replace("\r\n", "\n").trimEnd()
             d.getBoolean("draft") && d.getString("tag_name") == plan.tag && d.getString("target_commitish") == plan.base &&
                 d.getString("name") == plan.name && text(if (d.isNull("body")) "" else d.getString("body")) == text(plan.notes) &&
                 listed == wanted && tagCommit(plan.repo, plan.tag).let { it == null || it == plan.base }
         } catch (e: Stop) { throw e }
         catch (e: Exception) { false }
-        if (!same) throw Stop(stopped, url)
+        if (published) throw Stop(PUBLISHED_EARLY, page)
+        if (!same) throw Stop(stopped, page)
+        return page
     }
 
     private fun rejectDuplicateNames(files: List<Picked>) {
@@ -424,6 +440,7 @@ class Publisher(
     private fun addAssets(repo: Repo, id: Long, files: List<Picked>, url: String, progress: (String) -> Unit) {
         for (file in files) {
             gh.verifyRepo(repo)
+            requireStillDraft(repo, id, url)
             progress("Uploading ${file.name}")
             try { gh.uploadAsset(repo.fullName, id, file.name, file.file) }
             catch (e: Stop) { throw Stop(e.message!!, url) }
@@ -432,6 +449,7 @@ class Publisher(
     }
 
     companion object {
+        const val PUBLISHED_EARLY = "This release was published while it was being filled. Check it on GitHub now."
         const val POLL = 5_000L
         const val MIN_WAIT = 20_000L
         const val NO_CHECKS_AFTER = 60_000L

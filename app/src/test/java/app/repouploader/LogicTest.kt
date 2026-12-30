@@ -138,6 +138,15 @@ class LogicTest {
         }
     }
 
+    @Test fun publishingWhileItFillsStopsTheRemainingUploads() {
+        val f = FakeGitHub().apply { publishedAfter = 1 }
+        val pub = publisher(f)
+        val plan = pub.prepareRelease(repo, "v1", "", "n", listOf(file("a.apk", "x"), file("b.apk", "y")))
+        val e = assertThrows(Stop::class.java) { pub.release(plan) {} }
+        assertEquals(Publisher.PUBLISHED_EARLY, e.message)
+        assertEquals(1, f.log.count { it == "POST /repos/me/demo/releases/9/assets" })
+    }
+
     @Test fun releaseNamesWithSpacesAreRefusedBeforeSending() {
         val f = FakeGitHub()
         assertThrows(Stop::class.java) { publisher(f).prepareRelease(repo, "v1", "", "n", listOf(file("my app.apk", "x"))) }

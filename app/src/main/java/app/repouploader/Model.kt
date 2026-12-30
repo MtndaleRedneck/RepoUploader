@@ -580,7 +580,7 @@ class Model(
         pop = Pop.NONE
         releasePlan = null
         val pub = publisher(generation, account, blocked)
-        val done = "Draft release ready for commit ${plan.base.take(7)}. Check it on GitHub before you tap Publish there, and don't publish if the tag ${plan.tag} was made by something else."
+        val done = "Draft release ready for commit ${plan.base}. Check it on GitHub before you tap Publish there, and don't publish if the tag ${plan.tag} was made by something else."
         run({ progress -> done to pub.release(plan) { progress(null, it) } }, "Open draft release") { tag = ""; title = ""; notes = "" }
     }
 

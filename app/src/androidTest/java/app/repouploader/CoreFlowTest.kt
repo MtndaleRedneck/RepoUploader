@@ -87,6 +87,13 @@ class CoreFlowTest {
             assertTrue(fake.log.none { line -> line.startsWith("POST") })
             shot("4-long-list")
             swipeToEndOfList()
+            // Reading it all is not enough: the early-publish warning has to be accepted too.
+            device.findObject(By.text("Create draft release")).click()
+            device.waitForIdle()
+            assertTrue(fake.log.none { line -> line.startsWith("POST") })
+            device.findObject(By.text("I understand it could be published early")).click()
+            device.waitForIdle()
+            shot("4-agreed")
             device.findObject(By.text("Create draft release")).click()
             see("Draft release ready")
             shot("5-draft")

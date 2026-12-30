@@ -265,7 +265,13 @@ fun WorkflowSheet(m: Model) {
 
 /** The whole list of what is about to be sent. The button works once all of it has been on screen. */
 @Composable
-private fun ColumnScope.Manifest(action: String, onConfirm: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+private fun ColumnScope.Manifest(
+    action: String,
+    onConfirm: () -> Unit,
+    agreed: Boolean = true,
+    agreement: @Composable () -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val scroll = rememberScrollState()
     Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(scroll), content = content)
     Spacer(Modifier.height(10.dp))
@@ -277,7 +283,8 @@ private fun ColumnScope.Manifest(action: String, onConfirm: () -> Unit, content:
         Text("Scroll to the end of the list to continue.", style = T.Caption)
         Spacer(Modifier.height(8.dp))
     }
-    BigButton(action, read, onConfirm)
+    agreement()
+    BigButton(action, read && agreed, onConfirm)
     Spacer(Modifier.height(8.dp))
 }
 
@@ -315,12 +322,22 @@ fun ConfirmUploadSheet(m: Model) {
 @Composable
 fun ConfirmReleaseSheet(m: Model) {
     val plan = m.releasePlan ?: return
+    var agreed by remember(plan) { mutableStateOf(false) }
     Sheet("Check the draft release", { m.pop = Pop.NONE }) {
-        Text("The files go to GitHub as soon as you tap. The release stays a draft until you publish it there.", style = T.Body)
+        Text("The files go to GitHub as soon as you tap. The draft is private while it fills, but anyone with write access to this repository could publish it early.", style = T.Body)
         Spacer(Modifier.height(10.dp))
-        Manifest("Create draft release", { m.publishRelease() }) {
+        Manifest("Create draft release", { m.publishRelease() }, agreed, {
+            Press(Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = Flat, onClick = { agreed = !agreed }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("I understand it could be published early", style = T.Body, modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(12.dp))
+                    Switch(agreed)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }) {
             Detail("Repository", plan.repo.fullName)
-            Detail("From ${plan.repo.defaultBranch} at commit", plan.base.take(12))
+            Detail("From ${plan.repo.defaultBranch} at commit", plan.base)
             Detail("Tag", plan.tag)
             Detail("Title", plan.name)
             Detail("Release notes", plan.notes.ifBlank { "None" })
