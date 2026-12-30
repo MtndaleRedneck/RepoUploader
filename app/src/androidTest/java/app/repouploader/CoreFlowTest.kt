@@ -1,0 +1,65 @@
+package app.repouploader
+
+import android.content.ContentValues
+import android.content.Intent
+import android.graphics.Bitmap
+import android.provider.MediaStore
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import org.junit.Assert.*
+import org.junit.Test
+
+/** The core flow on a real Android system: stored sign-in, a shared file, preview, Publish. GitHub is in memory. */
+class CoreFlowTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private val device = UiDevice.getInstance(instrumentation)
+
+    private fun shot(name: String) {
+        device.waitForIdle()
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "$name.png")
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/repouploader-check")
+        }
+        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
+        context.contentResolver.openOutputStream(uri)!!.use { instrumentation.uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun see(text: String) = assertNotNull("Not on screen: $text", device.wait(Until.findObject(By.textContains(text)), 20_000))
+
+    @Test fun shareAFileAndPublishIt() {
+        val fake = FakeGitHub().apply { existing = "one\ntwo\n" }
+        val store = Store(context, KeystoreSealer())
+        store.session = Session("test-token", null, 0, "me", 7, true)
+        store.lastRepo = "me/demo"
+        store.repos = listOf(Repo("me/demo", "main", false, ""))
+        assertEquals("me", Store(context, KeystoreSealer()).session?.login)
+        var clock = System.currentTimeMillis()
+        instrumentation.runOnMainSync {
+            (context.applicationContext as App).model = Model(context.applicationContext, store, fake, pause = { clock += it }, now = { clock })
+        }
+
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "release-notes.md")
+            put(MediaStore.MediaColumns.MIME_TYPE, "text/markdown")
+        }
+        val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
+        context.contentResolver.openOutputStream(uri)!!.use { it.write("one\nTWO\nthree\n".toByteArray()) }
+
+        val intent = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_SEND).setType("text/markdown")
+            .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        ActivityScenario.launch<MainActivity>(intent).use {
+            see("release-notes.md")
+            see("lines added")
+            shot("1-preview")
+            device.findObject(By.text("Publish to main")).click()
+            see("Published to main.")
+            shot("2-published")
+        }
+        assertTrue("PATCH /repos/me/demo/git/refs/heads/main" in fake.log)
+    }
+}
