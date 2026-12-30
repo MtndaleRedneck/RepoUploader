@@ -36,7 +36,7 @@ class CoreFlowTest {
         assertNotNull("Not on screen: $text", found)
     }
 
-    private fun launchShared(): Pair<FakeGitHub, Intent> {
+    private fun launchShared(fileName: String): Pair<FakeGitHub, Intent> {
         val fake = FakeGitHub().apply { existing = "one\ntwo\n" }
         val store = Store(context, KeystoreSealer())
         store.session = Session("test-token", null, 0, "me", 7, true)
@@ -49,7 +49,7 @@ class CoreFlowTest {
         }
 
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, "release-notes.md")
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
             put(MediaStore.MediaColumns.MIME_TYPE, "text/markdown")
         }
         val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
@@ -70,9 +70,9 @@ class CoreFlowTest {
     }
 
     @Test fun aLongReleaseMustBeReadToTheEnd() {
-        val (fake, intent) = launchShared()
+        val (fake, intent) = launchShared("change-log.md")
         ActivityScenario.launch<MainActivity>(intent).use {
-            see("release-notes.md")
+            see("change-log.md")
             instrumentation.runOnMainSync {
                 val m = (context.applicationContext as App).model
                 m.setTab(Mode.RELEASE); m.tag = "v1"; m.notes = (1..60).joinToString("\n") { n -> "Change $n" }
@@ -93,7 +93,7 @@ class CoreFlowTest {
     }
 
     @Test fun shareAFileAndPublishIt() {
-        val (fake, intent) = launchShared()
+        val (fake, intent) = launchShared("release-notes.md")
         ActivityScenario.launch<MainActivity>(intent).use {
             see("release-notes.md")
             see("lines added")
