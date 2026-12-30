@@ -175,8 +175,8 @@ fun CodeScreen(m: Model) {
 @Composable
 fun AccountScreen(m: Model) {
     val context = LocalContext.current
-    var draft by remember(m.blocked) { mutableStateOf(m.blocked) }
-    Page("Account and blocked words", { m.back() }, pinned = { BigButton("Save") { m.saveBlocked(draft); m.back() } }) {
+    // Changes are kept as they are made, so importing a list never drops words added a moment before.
+    Page("Account and blocked words", { m.back() }, pinned = { BigButton("Save") { m.back() } }) {
         Card("GitHub account") {
             Text("Signed in as ${m.session?.login.orEmpty()}", style = T.Caption)
             Spacer(Modifier.height(10.dp))
@@ -186,7 +186,7 @@ fun AccountScreen(m: Model) {
             Spacer(Modifier.height(8.dp))
             SmallButton("Sign out", Modifier.fillMaxWidth(), color = C.Danger, enabled = !m.busy) { m.signOut() }
         }
-        BlockedCard(m, draft) { draft = it }
+        BlockedCard(m, m.blocked) { m.saveBlocked(it) }
     }
 }
 

@@ -61,7 +61,7 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: ./gradlew --no-daemon connectedDebugAndroidTest && adb pull /sdcard/Pictures/repouploader-check emu-out
+          script: ./gradlew --no-daemon connectedDebugAndroidTest; rc=$?; mkdir -p emu-out; adb logcat -d -s TestRunner AndroidRuntime > emu-out/logcat.txt; cat emu-out/logcat.txt; adb pull /sdcard/Pictures/repouploader-check emu-out || true; exit $rc
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

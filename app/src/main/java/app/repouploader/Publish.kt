@@ -155,7 +155,7 @@ class Publisher(
         val r = "/repos/${repo.fullName}"
         var base = headOf(repo)
         val blobs = files.zip(paths).map { (f, path) ->
-            path to gh.obj("POST", "$r/git/blobs", JSONObject().put("content", Base64.getEncoder().encodeToString(f.file.readBytes())).put("encoding", "base64")).getString("sha")
+            path to gh.blob(repo.fullName, f.file)
         }
         var head = commit(repo, base, message, blobs)
         gh.call("POST", "$r/git/refs", JSONObject().put("ref", "refs/heads/$branch").put("sha", head))

@@ -37,6 +37,16 @@ class LogicTest {
         assertTrue(commit.contains("Add a.md"))
     }
 
+    @Test fun fileContentsAreSentAsValidBase64() {
+        val text = "line\n".repeat(20_000)
+        var sent = ""
+        val gh = GitHub(Transport { req -> sent = req.file!!.readText(); Res(201, """{"sha":"abc"}""") }) { "t" }
+        assertEquals("abc", gh.blob("me/demo", tmp.newFile().apply { writeText(text) }))
+        val json = org.json.JSONObject(sent)
+        assertEquals("base64", json.getString("encoding"))
+        assertEquals(text, String(java.util.Base64.getDecoder().decode(json.getString("content"))))
+    }
+
     @Test fun failedCheckNeverMerges() {
         val f = FakeGitHub().apply { checkConclusion = "failure" }
         val e = assertThrows(Stop::class.java) { publisher(f).upload(repo, "", listOf(file("a.md", "x"))) { _, _ -> } }

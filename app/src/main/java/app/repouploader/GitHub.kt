@@ -55,6 +55,28 @@ class GitHub(private val transport: Transport, private val token: () -> String) 
 
     fun user(): JSONObject = get("/user")
 
+    /** Stores a file's contents. The request is built on disk so a large file never has to fit in memory. */
+    fun blob(repo: String, file: File): String {
+        val body = File.createTempFile("blob", ".json", file.parentFile)
+        try {
+            body.outputStream().use { out ->
+                out.write("{\"encoding\":\"base64\",\"content\":\"".toByteArray())
+                val encoder = java.util.Base64.getEncoder().wrap(object : java.io.FilterOutputStream(out) {
+                    override fun write(b: ByteArray, off: Int, len: Int) = out.write(b, off, len)
+                    override fun close() = flush()
+                })
+                file.inputStream().use { it.copyTo(encoder) }
+                encoder.close()
+                out.write("\"}".toByteArray())
+            }
+            val r = transport.send(Req("POST", "$API/repos/$repo/git/blobs", headers(), file = body))
+            if (r.code !in 200..299) throw error(r)
+            return JSONObject(r.body).getString("sha")
+        } finally {
+            body.delete()
+        }
+    }
+
     fun uploadAsset(repo: String, releaseId: Long, name: String, file: File) {
         val r = transport.send(
             Req("POST", "$UPLOADS/repos/$repo/releases/$releaseId/assets?name=${seg(name)}", headers(), file = file, contentType = "application/octet-stream")

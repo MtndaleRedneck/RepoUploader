@@ -121,6 +121,7 @@ class Model(
 
     private var signInJob: Job? = null
     private var previewJob: Job? = null
+    private var copyJob: Job? = null
     private var workflowJob: Job? = null
 
     val busy: Boolean get() = task is Task.Running
@@ -238,7 +239,7 @@ class Model(
 
     fun signOut() {
         if (busy) return
-        signInJob?.cancel(); previewJob?.cancel(); workflowJob?.cancel()
+        signInJob?.cancel(); previewJob?.cancel(); copyJob?.cancel(); workflowJob?.cancel()
         store.forgetAccount()
         session = null
         repos = emptyList(); repo = null; folder = ""; preview = null; task = Task.Idle
@@ -326,7 +327,10 @@ class Model(
         if (uris.isEmpty()) return
         if (busy) { note = "Wait for the current publish to finish, then share again."; return }
         previewJob?.cancel()
-        previewJob = scope.launch {
+        copyJob?.cancel()
+        preview = null
+        // Its own job: picking a repository or folder meanwhile must not cancel the copy.
+        copyJob = scope.launch {
             try {
                 val got = withContext(io) {
                     val dir = File(context.cacheDir, "picked")
