@@ -29,7 +29,12 @@ class CoreFlowTest {
         context.contentResolver.openOutputStream(uri)!!.use { instrumentation.uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    private fun see(text: String) = assertNotNull("Not on screen: $text", device.wait(Until.findObject(By.textContains(text)), 20_000))
+    /** A cold emulator can take well over 20 seconds to show its first screen. */
+    private fun see(text: String) {
+        val found = device.wait(Until.findObject(By.textContains(text)), 60_000)
+        if (found == null) shot("failed")
+        assertNotNull("Not on screen: $text", found)
+    }
 
     private fun launchShared(): Pair<FakeGitHub, Intent> {
         val fake = FakeGitHub().apply { existing = "one\ntwo\n" }
