@@ -267,7 +267,7 @@ fun WorkflowSheet(m: Model) {
 @Composable
 private fun ColumnScope.Manifest(action: String, onConfirm: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     val scroll = rememberScrollState()
-    Column(Modifier.weight(1f, fill = false).verticalScroll(scroll), content = content)
+    Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(scroll), content = content)
     Spacer(Modifier.height(10.dp))
     // maxValue is Int.MAX_VALUE until the list has been measured.
     val seen = scroll.maxValue != Int.MAX_VALUE && scroll.value >= scroll.maxValue

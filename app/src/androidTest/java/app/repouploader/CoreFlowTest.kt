@@ -64,9 +64,7 @@ class CoreFlowTest {
         var tries = 0
         while (tries++ < 8 && device.wait(Until.hasObject(By.textContains("Scroll to the end")), 2_000)) {
             val x = device.displayWidth / 2
-            val moved = device.swipe(x, device.displayHeight * 2 / 3, x, device.displayHeight / 3, 60)
-            val where = device.findObject(By.text("Tag"))?.visibleBounds
-            android.util.Log.i("TestRunner", "swipe $moved ${device.displayWidth}x${device.displayHeight} tag $where scrollable " + device.findObjects(By.scrollable(true)).map { it.visibleBounds })
+            device.swipe(x, device.displayHeight * 2 / 3, x, device.displayHeight / 3, 60)
             device.waitForIdle()
         }
         device.waitForIdle()
