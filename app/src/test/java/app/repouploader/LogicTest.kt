@@ -1,0 +1,142 @@
+package app.repouploader
+
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = android.app.Application::class)
+class LogicTest {
+    @get:org.junit.Rule val tmp = TemporaryFolder()
+
+    private val repo = Repo("me/demo", "main", false, "")
+    private val me = Session("t", null, 0, "me", 7, true)
+
+    private fun file(name: String, text: String) = Picked(name, tmp.newFile().apply { writeText(text) })
+
+    private fun publisher(f: FakeGitHub, rules: List<Rule> = emptyList()): Publisher {
+        var clock = 0L
+        return Publisher(GitHub(f) { "t" }, { me }, { rules }, pause = { clock += it }, now = { clock })
+    }
+
+    @Test fun uploadRunsBranchPullRequestChecksThenFastForwards() {
+        val f = FakeGitHub()
+        val steps = mutableListOf<Step>()
+        val url = publisher(f).upload(repo, "docs", listOf(file("a.md", "hello\n"))) { s, _ -> steps += s }
+        assertEquals("https://github.com/me/demo/commit/head1", url)
+        assertTrue(steps.containsAll(Step.entries))
+        val order = listOf("POST /repos/me/demo/git/refs", "POST /repos/me/demo/pulls", "PATCH /repos/me/demo/git/refs/heads/main").map { f.log.indexOf(it) }
+        assertEquals(order.sorted(), order)
+        assertTrue(f.log.none { it.endsWith("/merge") })
+        assertTrue(f.log.any { it.startsWith("DELETE /repos/me/demo/git/refs/heads/repouploader/") })
+        val commit = f.bodies.getValue("POST /repos/me/demo/git/commits")
+        assertTrue(commit.contains("7+me@users.noreply.github.com"))
+        assertTrue(commit.contains("Add a.md"))
+    }
+
+    @Test fun failedCheckNeverMerges() {
+        val f = FakeGitHub().apply { checkConclusion = "failure" }
+        val e = assertThrows(Stop::class.java) { publisher(f).upload(repo, "", listOf(file("a.md", "x"))) { _, _ -> } }
+        assertEquals("https://github.com/me/demo/pull/4", e.url)
+        assertFalse("PATCH /repos/me/demo/git/refs/heads/main" in f.log)
+    }
+
+    @Test fun movedMainIsRebuiltAndCheckedAgain() {
+        val f = FakeGitHub().apply { moveOnce = true }
+        assertTrue(publisher(f).upload(repo, "", listOf(file("a.md", "x"))) { _, _ -> }.endsWith("head2"))
+        assertEquals(2, f.log.count { it == "PATCH /repos/me/demo/git/refs/heads/main" })
+    }
+
+    @Test fun repositoryWithoutChecksStillMergesAfterAWait() {
+        val f = FakeGitHub().apply { runs = 0 }
+        publisher(f).upload(repo, "", listOf(file("a.md", "x"))) { _, _ -> }
+        assertTrue("PATCH /repos/me/demo/git/refs/heads/main" in f.log)
+    }
+
+    @Test fun blockedWordStopsBeforeAnythingIsSent() {
+        val f = FakeGitHub()
+        val rules = Blocked.wordRules(listOf("Main St"))
+        val e = assertThrows(BlockedFound::class.java) { publisher(f, rules).upload(repo, "", listOf(file("a.md", "ok\nmeet at main st\n"))) { _, _ -> } }
+        assertEquals(Hit("a.md", 2, "Main St"), e.hits.single())
+        assertTrue(f.log.none { it.startsWith("POST") || it.startsWith("PATCH") })
+        assertThrows(BlockedFound::class.java) { publisher(f, rules).release(repo, "v1", "", "see Main St", emptyList()) {} }
+    }
+
+    @Test fun releaseStaysDraftUntilFilesAreIn() {
+        val f = FakeGitHub()
+        publisher(f).release(repo, "v1", "", "notes", listOf(file("a.apk", "x"))) {}
+        val i = f.log.indexOf("POST /repos/me/demo/releases/9/assets")
+        assertTrue(i > f.log.indexOf("POST /repos/me/demo/releases"))
+        assertTrue(f.log.indexOf("PATCH /repos/me/demo/releases/9") > i)
+        assertTrue(f.bodies.getValue("POST /repos/me/demo/releases").contains("\"draft\":true"))
+    }
+
+    @Test fun patternListImportsWithAllowLines() {
+        val p = Blocked.parse("# c\nBLOCK\tx\tPhone\t\\b\\d{3}-\\d{4}\\b\nALLOW\tx\tDemo\t555-\\d{4}\nREVIEW\tx\tNamed\t(?P<n>zed)\nBLOCK\tx\tBroken\t(\nplain words\n")
+        assertEquals(3, p.rules.size)
+        assertEquals(listOf("plain words"), p.words)
+        assertEquals(1, p.unreadable)
+        assertEquals(listOf("Phone"), Blocked.scanLine("call 867-5309", p.rules))
+        assertTrue(Blocked.scanLine("call 555-0100", p.rules).isEmpty())
+        assertEquals(listOf("Named"), Blocked.scanLine("ZED was here", p.rules))
+    }
+
+    @Test fun binaryFilesAreSearchedForPlainAndWideStrings() {
+        val rules = Blocked.wordRules(listOf("secretword"))
+        val wide = "secretword".toByteArray(Charsets.UTF_16LE)
+        for (bytes in listOf(byteArrayOf(0, 1) + "a secretword b".toByteArray() + 0, byteArrayOf(0, 1, 2) + wide + byteArrayOf(9, 9))) {
+            val hits = mutableListOf<Hit>()
+            Blocked.scanStream("f.bin", bytes.inputStream(), rules, hits)
+            assertEquals(1, hits.size)
+        }
+    }
+
+    @Test fun diffCountsLines() {
+        val d = Diff.diff("a\nb\nc\n", "a\nB\nc\nd\n")!!
+        assertEquals(2, d.count { it.tag == '+' })
+        assertEquals(1, d.count { it.tag == '-' })
+    }
+
+    @Test fun pathsAndGitIds() {
+        assertEquals("a/b", Paths.folder("/a//b/ "))
+        assertThrows(Stop::class.java) { Paths.folder("a/../b") }
+        assertThrows(Stop::class.java) { Paths.folder(".git/hooks") }
+        assertEquals("x.txt", Paths.fileName("../../x.txt"))
+        assertEquals("ce013625030ba8dba906f756967f9e9ca394464a", blobSha(tmp.newFile().apply { writeText("hello\n") }))
+    }
+
+    @Test fun workflowInputs() {
+        val yaml = "name: R\non:\n  workflow_dispatch:\n    inputs:\n      publish:\n        type: boolean\n        default: false\n      level:\n        type: choice\n        options: [a, b]\n        required: true\njobs: {}\n"
+        val inputs = Workflows.inputs(yaml)!!
+        assertEquals(listOf("publish", "level"), inputs.map { it.name })
+        assertEquals(listOf("a", "b"), inputs[1].options)
+        assertEquals(emptyList<Input>(), Workflows.inputs("on: [push, workflow_dispatch]"))
+        assertNull(Workflows.inputs("on: push"))
+    }
+
+    @Test fun deviceSignInStates() {
+        var reply = """{"error":"authorization_pending"}"""
+        val flow = DeviceFlow(Transport { Res(200, reply) }, now = { 1000 })
+        val code = DeviceCode("d", "u", "", 5, 900)
+        assertEquals(Poll.Pending, flow.poll(code))
+        reply = """{"access_token":"a","refresh_token":"r","expires_in":10}"""
+        assertEquals(Poll.Ok(Tokens("a", "r", 11000)), flow.poll(code))
+        reply = """{"error":"bad_refresh_token"}"""
+        assertNull(flow.refresh("r"))
+    }
+
+    @Test fun updateOnlyOffersNewerSignedAssetFromThisRepository() {
+        fun json(tag: String, url: String) = """{"tag_name":"$tag","body":"- fix","assets":[{"name":"RepoUploader-Android-1.1.apk","size":5,"browser_download_url":"$url"}]}"""
+        val good = "https://github.com/MtndaleRedneck/RepoUploader/releases/download/v1.1/RepoUploader-Android-1.1.apk"
+        assertEquals("1.1", Updater.parseRelease(json("v1.1", good), "1.0")?.versionName)
+        assertNull(Updater.parseRelease(json("v1.0", good), "1.0"))
+        assertNull(Updater.parseRelease(json("v1.1", "https://example.com/x.apk"), "1.0"))
+    }
+
+    @Test fun repositoriesComeFromTheInstallation() {
+        assertEquals(listOf("me/demo"), GitHub(FakeGitHub()) { "t" }.repositories(true).map { it.fullName })
+    }
+}

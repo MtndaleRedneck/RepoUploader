@@ -2,30 +2,32 @@
 
 # Details
 
-Everything here describes the plan. The app is not built yet.
+## Signing in
 
-## Screens
+- **Sign in with GitHub.** The app shows a short code. You enter it on GitHub and approve the RepoUploader GitHub App, choosing all repositories or only the ones you pick.
+- **Or use a token.** Paste a GitHub token that can change contents, pull requests, actions and workflows on your repositories.
 
-Screenshots will be added with the first build.
+The GitHub App asks to read and change code, pull requests, Actions and workflow files, and to read check results.
 
-## How it will work
+## What it does
 
-- You create a fine-grained GitHub token once, limited to the repositories you choose, and paste it into the app.
-- You share a file to the app, pick the repository, and see a preview before anything is sent.
-- Publishing goes through a temporary branch and a pull request, so branch protection and checks still apply.
-- The app will also create releases, attach files to them, and run workflows.
+- **Upload a file.** Pick a repository and folder, see what changes, then publish. The app makes a temporary branch and a pull request, waits for the checks, and moves the main branch to the checked commit. If a check fails, nothing is merged. A repository with no checks is merged after a short wait.
+- **Releases.** Create a release with files attached, or add files to one that exists. A new release stays a draft until its files are in.
+- **Workflows.** Run any workflow that allows a manual start.
 
 ## Privacy
 
-- The token is to be stored encrypted on the phone with a key held in Android Keystore.
-- The app is to talk only to GitHub.
-- Commits are to use your GitHub no-reply address.
-- An optional list of words you choose, kept on the phone, will stop an upload that contains one of them.
+- The app talks only to GitHub.
+- Your sign-in and blocked words are stored encrypted with a key held in Android Keystore, and are left out of phone backups.
+- Commits use your GitHub no-reply address.
+- Blocked words are off by default. When on, a match in a file, file name, commit message or release text stops the publish before anything is sent. You can type words or import a list: one word per line, or tab-separated lines of level, group, name and pattern, where `ALLOW` lines excuse a match.
 
 ## Known limits
 
-Not released yet.
+- A file in a commit can be up to 40 MB. Attach bigger files to a release.
+- Blocked words cannot be found inside compressed files such as zip or APK contents.
+- Keep the app open while a publish is running.
 
 ## Building
 
-Build steps will be added with the app code.
+JDK 21 and the Android SDK, then `./gradlew testDebugUnitTest assembleDebug`.

@@ -9,3 +9,12 @@ updates:
     groups:
       actions-deps:
         patterns: ["*"]
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 2
+    groups:
+      gradle-deps:
+        patterns: ["*"]
