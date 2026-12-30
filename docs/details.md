@@ -12,7 +12,7 @@ The GitHub App asks to read and change code and pull requests, and to read Actio
 ## What it does
 
 - **Upload a file.** Pick a repository and folder, see what changes, check the full list, then open a pull request. Files go to GitHub as soon as you agree, so in a public repository they can be seen before the pull request opens. The app makes a temporary branch and waits for the checks. You review and merge the pull request on GitHub. The app never changes the main branch.
-- **Releases.** Pick a new tag. You check the repository, commit, notes and file list, then the app creates a draft release, uploads the files and reads the draft back. The draft is private while it fills, but GitHub has no way to lock it: anyone with write access to the repository could publish it early, so you are asked to agree to that first. The app stops uploading if it sees the draft was published. You check it and publish it on GitHub. File names cannot have spaces.
+- **Releases.** Pick a new tag. You check the repository, commit, notes and file list, then the app creates a draft release, uploads the files and reads the draft back. The draft is private while it fills, but GitHub has no way to lock it: anyone with write access to the repository could publish it early, which in a public repository shows the files to everyone, so you are asked to agree to that first. The app stops uploading if it sees the draft was published. You check it and publish it on GitHub. File names cannot have spaces.
 - **Workflows.** Pick one and the app opens its page on GitHub, where you run it.
 
 ## Privacy

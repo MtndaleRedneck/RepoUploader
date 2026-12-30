@@ -217,11 +217,12 @@ private fun Outcome(m: Model) {
         is Task.Running -> Card { Text(t.message + "\u2026", style = T.Strong); Text("Keep the app open until this finishes.", style = T.Caption) }
         is Task.Done -> Card {
             Text(t.message, style = T.Heading.copy(color = C.AccentText))
-            LinkRow(t.link) { context.browse(t.url) }
+            // The Releases list stands in when GitHub gave no page for the draft itself.
+            LinkRow(if (t.url.endsWith("/releases")) "Open the Releases list" else t.link) { context.browse(t.url) }
         }
         is Task.Failed -> Card {
             Text(t.message, style = T.Body.copy(color = C.Danger))
-            t.url?.let { url -> LinkRow("View on GitHub") { context.browse(url) } }
+            t.url?.let { url -> LinkRow(if (url.endsWith("/releases")) "Open the Releases list" else "View on GitHub") { context.browse(url) } }
         }
     }
 }

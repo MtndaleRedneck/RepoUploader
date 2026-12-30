@@ -391,8 +391,16 @@ class Publisher(
         val id = draft.getLong("id")
         // The draft's own page, only if GitHub gave one inside this repository.
         val url = draft.optString("html_url").takeIf { it.startsWith("https://github.com/${repo.fullName}/releases/") } ?: listUrl
-        addAssets(repo, id, plan.files, url, progress)
-        return verifyDraft(plan, id, url)
+        // From here the draft exists, so every failure keeps its link and says it may be partly filled.
+        try {
+            addAssets(repo, id, plan.files, url, progress)
+            return verifyDraft(plan, id, url)
+        } catch (e: Stop) {
+            if (e.url != null) throw e
+            throw Stop("${e.message} The release may be only partly filled. Check it on GitHub before publishing.", url)
+        } catch (e: Exception) {
+            throw Stop("Something failed while filling the release, so it may be only partly filled. Check it on GitHub before publishing.", url)
+        }
     }
 
     /**
@@ -409,25 +417,28 @@ class Publisher(
     /** Reads the draft back from GitHub and returns its page. Anything missing, changed or unclear means it is not ready. */
     private fun verifyDraft(plan: ReleasePlan, id: Long, url: String): String {
         val stopped = "GitHub's draft doesn't match what you reviewed, so don't publish it yet. Check it on GitHub."
-        var page = url
-        var published = false
-        val same = try {
-            val r = "/repos/${plan.repo.fullName}"
-            val d = gh.get("$r/releases/$id")
+        val r = "/repos/${plan.repo.fullName}"
+        val listed = try {
             val assets = gh.getArray("$r/releases/$id/assets?per_page=100")
-            val listed = (0 until assets.length()).map { assets.getJSONObject(it) }.map {
+            (0 until assets.length()).map { assets.getJSONObject(it) }.map {
                 listOf(it.getString("name"), it.optString("state"), it.optLong("size", -1).toString(), it.optString("digest"))
             }.sortedBy { it[0] }
-            val wanted = plan.files.mapIndexed { i, f -> listOf(f.name, "uploaded", f.size.toString(), "sha256:" + plan.hashes[i]) }.sortedBy { it[0] }
-            published = !d.getBoolean("draft")
-            d.optString("html_url").takeIf { it.startsWith("https://github.com/${plan.repo.fullName}/releases/") }?.let { page = it }
-            fun text(s: String) = s.replace("\r\n", "\n").trimEnd()
+        } catch (e: Stop) { throw e }
+        catch (e: Exception) { null }
+        // Read after the files, so a publish that happened meanwhile is seen even if the file list could not be read.
+        val d = try { gh.get("$r/releases/$id") }
+            catch (e: Stop) { throw e }
+            catch (e: Exception) { throw Stop(stopped, url) }
+        val page = d.optString("html_url").takeIf { it.startsWith("https://github.com/${plan.repo.fullName}/releases/") } ?: url
+        if (!d.optBoolean("draft", true)) throw Stop(PUBLISHED_EARLY, page)
+        val wanted = plan.files.mapIndexed { i, f -> listOf(f.name, "uploaded", f.size.toString(), "sha256:" + plan.hashes[i]) }.sortedBy { it[0] }
+        fun text(s: String) = s.replace("\r\n", "\n").trimEnd()
+        val same = try {
             d.getBoolean("draft") && d.getString("tag_name") == plan.tag && d.getString("target_commitish") == plan.base &&
                 d.getString("name") == plan.name && text(if (d.isNull("body")) "" else d.getString("body")) == text(plan.notes) &&
                 listed == wanted && tagCommit(plan.repo, plan.tag).let { it == null || it == plan.base }
         } catch (e: Stop) { throw e }
         catch (e: Exception) { false }
-        if (published) throw Stop(PUBLISHED_EARLY, page)
         if (!same) throw Stop(stopped, page)
         return page
     }

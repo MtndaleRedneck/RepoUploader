@@ -324,7 +324,8 @@ fun ConfirmReleaseSheet(m: Model) {
     val plan = m.releasePlan ?: return
     var agreed by remember(plan) { mutableStateOf(false) }
     Sheet("Check the draft release", { m.pop = Pop.NONE }) {
-        Text("The files go to GitHub as soon as you tap. The draft is private while it fills, but anyone with write access to this repository could publish it early.", style = T.Body)
+        Text("The files go to GitHub as soon as you tap. The draft is private while it fills, but anyone with write access to this repository could publish it early." +
+            if (plan.repo.isPrivate) "" else " This repository is public, so that would show the files to everyone.", style = T.Body)
         Spacer(Modifier.height(10.dp))
         Manifest("Create draft release", { m.publishRelease() }, agreed, {
             Press(Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = Flat, onClick = { agreed = !agreed }) {

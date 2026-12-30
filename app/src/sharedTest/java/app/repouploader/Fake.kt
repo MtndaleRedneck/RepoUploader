@@ -20,6 +20,7 @@ class FakeGitHub : Transport {
     private var draft: JSONObject? = null
     var renameAssets = false
     var publishedAfter = -1
+    var failAssetList = false
     var failPr = false
     var repoPrivate = false
     var defaultBranch = "main"
@@ -84,7 +85,7 @@ class FakeGitHub : Transport {
                 draft = JSONObject(req.body!!)
                 ok(obj("id" to 9, "html_url" to "https://github.com/me/demo/releases/tag/untagged-1"))
             }
-            key == "GET $r/releases/9/assets" -> ok(assets)
+            key == "GET $r/releases/9/assets" -> if (failAssetList) Res(500, "{}") else ok(assets)
             key == "POST $r/releases/9/assets" -> {
                 assets.put(obj("name" to req.url.substringAfter("?name=") + if (renameAssets) ".renamed" else "", "state" to "uploaded", "size" to req.file!!.length(), "digest" to "sha256:" + sha256(req.file)))
                 Res(201, "{}")

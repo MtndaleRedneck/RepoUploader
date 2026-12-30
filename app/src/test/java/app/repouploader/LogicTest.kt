@@ -147,6 +147,23 @@ class LogicTest {
         assertEquals(1, f.log.count { it == "POST /repos/me/demo/releases/9/assets" })
     }
 
+    @Test fun anEarlyPublishIsReportedEvenIfTheFileListCannotBeRead() {
+        val f = FakeGitHub().apply { publishedAfter = 1; failAssetList = true }
+        val pub = publisher(f)
+        val plan = pub.prepareRelease(repo, "v1", "", "n", listOf(file("a.apk", "x")))
+        val e = assertThrows(Stop::class.java) { pub.release(plan) {} }
+        assertEquals(Publisher.PUBLISHED_EARLY, e.message)
+    }
+
+    @Test fun aFailureWhileFillingKeepsTheDraftLink() {
+        val f = FakeGitHub()
+        val plan = publisher(f).prepareRelease(repo, "v1", "", "n", listOf(file("a.apk", "x")))
+        val changing = Publisher(GitHub(Transport { req -> f.send(req).also { if (req.method == "POST" && req.url.endsWith("/releases")) f.repoPrivate = true } }) { "t" }, { me }, { emptyList() })
+        val e = assertThrows(Stop::class.java) { changing.release(plan) {} }
+        assertEquals("https://github.com/me/demo/releases/tag/untagged-1", e.url)
+        assertTrue(e.message!!.contains("partly filled"))
+    }
+
     @Test fun releaseNamesWithSpacesAreRefusedBeforeSending() {
         val f = FakeGitHub()
         assertThrows(Stop::class.java) { publisher(f).prepareRelease(repo, "v1", "", "n", listOf(file("my app.apk", "x"))) }
