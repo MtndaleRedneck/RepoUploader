@@ -28,7 +28,7 @@ class LogicTest {
         val steps = mutableListOf<Step>()
         val plan = pub.prepare(repo, "docs", listOf(file("a.md", "hello\n")))
         val result = pub.upload(plan) { step, _ -> steps += step }
-        assertEquals("https://github.com/me/demo/pull/4", result.second)
+        assertEquals("https://github.com/me/demo/pull/4", result.url)
         assertTrue(steps.containsAll(listOf(Step.PULL_REQUEST, Step.CHECKS)))
         assertTrue(f.log.indexOf("POST /repos/me/demo/git/refs") < f.log.indexOf("POST /repos/me/demo/pulls"))
         assertTrue(f.log.none { it.startsWith("DELETE") || it.startsWith("PATCH") })
@@ -178,7 +178,7 @@ class LogicTest {
         val f = FakeGitHub().apply { repoPrivate = true; rulesDenied = "Upgrade to GitHub Pro or make this repository public to enable this feature." }
         val pub = publisher(f)
         val plan = pub.prepare(repo.copy(isPrivate = true), "", listOf(file("a.md", "x")))
-        assertEquals("https://github.com/me/demo/pull/4", pub.upload(plan) { _, _ -> }.second)
+        assertEquals("https://github.com/me/demo/pull/4", pub.upload(plan) { _, _ -> }.url)
     }
 
     @Test fun anyOtherRefusalToListRulesStops() {
@@ -213,10 +213,35 @@ class LogicTest {
         assertTrue(e.url!!.startsWith("https://github.com/me/demo/tree/repouploader/"))
     }
 
-    @Test fun workflowFilesAreNotUploaded() {
+    private val yml = "name: P\non:\n  push:\n    branches: [upload-x]\njobs:\n  a:\n    runs-on: ubuntu-latest\n"
+
+    @Test fun workflowFileRunsBeforeThePullRequestAndMergesOnlyWhenAsked() {
         val f = FakeGitHub()
-        assertThrows(Stop::class.java) { publisher(f).prepare(repo, ".github/workflows", listOf(file("x.yml", "on: push"))) }
-        assertTrue(f.log.isEmpty())
+        val pub = publisher(f)
+        val plan = pub.prepare(repo, ".github/workflows", listOf(file("p.yml", yml))).copy(branch = "upload-x")
+        assertTrue(plan.workflow)
+        val done = pub.upload(plan) { _, _ -> }
+        assertTrue(f.bodies.getValue("POST /repos/me/demo/git/refs").contains("upload-x"))
+        assertTrue(f.log.indexOf("GET /repos/me/demo/actions/runs") < f.log.indexOf("POST /repos/me/demo/pulls"))
+        assertTrue(f.log.none { it.startsWith("PUT") })
+        assertEquals("Merged into main.", pub.merge(done))
+    }
+
+    @Test fun failedWorkflowOpensNoPullRequest() {
+        val f = FakeGitHub().apply { checkConclusion = "failure" }
+        val pub = publisher(f)
+        val plan = pub.prepare(repo, ".github/workflows", listOf(file("p.yml", yml))).copy(branch = "upload-x")
+        assertThrows(Stop::class.java) { pub.upload(plan) { _, _ -> } }
+        assertTrue(f.log.none { it == "POST /repos/me/demo/pulls" })
+    }
+
+    @Test fun workflowFileNamesItsBranch() {
+        assertTrue(WorkflowFile.looksLike("p.yml", yml))
+        assertEquals("upload-x", WorkflowFile.branch(yml, "main"))
+        assertEquals("upload-x", WorkflowFile.branch("on:\n  push:\n    branches:\n      - 'upload-x' # c\njobs:\n", "main"))
+        assertEquals(null, WorkflowFile.branch("on:\n  push:\n    branches: [main]\n", "main"))
+        assertThrows(Stop::class.java) { Paths.branch("a b", "main") }
+        assertThrows(Stop::class.java) { Paths.branch("main", "main") }
     }
 
     @Test fun patternListImportsWithAllowLines() {

@@ -188,7 +188,15 @@ fun AccountScreen(m: Model) {
                 context.browse(if (m.session?.viaApp == true) DeviceFlow.INSTALL_URL else "https://github.com/settings/tokens")
             }
             Spacer(Modifier.height(8.dp))
-            SmallButton("Sign out", Modifier.fillMaxWidth(), color = C.Danger, enabled = !m.busy) { m.signOut() }
+            var leaving by remember { mutableStateOf(false) }
+            if (!leaving) SmallButton("Sign out", Modifier.fillMaxWidth(), color = C.Danger, enabled = !m.busy) { leaving = true }
+            else {
+                Text("Sign out? You will have to sign in with GitHub again before you can upload.", style = T.Body.copy(color = C.Danger))
+                Spacer(Modifier.height(8.dp))
+                SmallButton("Yes, sign out", Modifier.fillMaxWidth(), color = C.Danger, enabled = !m.busy) { m.signOut() }
+                Spacer(Modifier.height(8.dp))
+                SmallButton("Stay signed in", Modifier.fillMaxWidth()) { leaving = false }
+            }
         }
         BlockedCard(m, m.blocked) { m.saveBlocked(it) }
     }
@@ -298,6 +306,7 @@ private fun Detail(label: String, value: String) {
 @Composable
 fun ConfirmUploadSheet(m: Model) {
     val plan = m.approved ?: return
+    var trusted by remember(plan) { mutableStateOf(false) }
     Sheet("Check before sending", { m.pop = Pop.NONE }) {
         Text(
             if (plan.repo.isPrivate) "These files go to GitHub as soon as you tap."
@@ -305,8 +314,21 @@ fun ConfirmUploadSheet(m: Model) {
             style = T.Body.copy(color = if (plan.repo.isPrivate) C.Text else C.Danger),
         )
         Spacer(Modifier.height(10.dp))
-        Manifest("Send and open pull request", { m.publish() }) {
+        Manifest("Upload", { m.publish() }, !plan.workflow || trusted, {
+            if (plan.workflow) {
+                Text(WORKFLOW_WARNING, style = T.Body.copy(color = C.Danger))
+                Press(Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = Flat, onClick = { trusted = !trusted }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("I asked for this file", style = T.Body, modifier = Modifier.weight(1f))
+                        Spacer(Modifier.width(12.dp))
+                        Switch(trusted)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }) {
             Detail("Repository", plan.repo.fullName)
+            Detail("New branch", plan.branch.ifEmpty { "Named by the app" })
             Detail("Pull request into", plan.repo.defaultBranch)
             Detail("Commit message", plan.message)
             Text(Model.count(plan.files.size, "file"), style = T.Caption)

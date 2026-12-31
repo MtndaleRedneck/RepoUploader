@@ -66,6 +66,8 @@ fun MainScreen(m: Model) {
             if (m.mode == Mode.UPLOAD) {
                 Spacer(Modifier.height(8.dp))
                 PickRow(Glyph.FOLDER, "Folder", if (m.folder.isEmpty()) "Top folder" else "${m.folder}/", Glyph.CHEVRON, ready) { m.pop = Pop.FOLDER }
+                Spacer(Modifier.height(8.dp))
+                Field(m.branch, { if (!m.busy) m.branch = it }, "New branch name (optional)")
             }
             m.repo?.let {
                 Spacer(Modifier.height(8.dp))
@@ -80,6 +82,10 @@ fun MainScreen(m: Model) {
                 )
             }
         }
+        if (m.mode == Mode.UPLOAD && m.workflowFile) Card {
+            Text("This is a workflow file", style = T.Heading.copy(color = C.Danger))
+            Text(WORKFLOW_WARNING, style = T.Body)
+        }
         Tabs(m)
         m.note?.let { Card { Text(it, style = T.Body) } }
         if (m.hits.isNotEmpty()) BlockedHits(m.hits)
@@ -91,6 +97,8 @@ fun MainScreen(m: Model) {
         }
     }
 }
+
+const val WORKFLOW_WARNING = "It runs on GitHub with this repository's stored keys as soon as it is uploaded. Only upload a file you asked for."
 
 @Composable
 private fun Tabs(m: Model) {
@@ -146,7 +154,7 @@ private fun UploadPreview(m: Model) {
                 val at = (m.task as? Task.Running)?.step?.ordinal ?: if (m.task is Task.Done) 2 else -1
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     StepDot(1, "Pull request", at > 0); StepLine(); StepDot(2, "Checks", at > 1); StepLine()
-                    StepDot(3, "You merge", false)
+                    StepDot(3, "Merge", m.merged)
                 }
                 Spacer(Modifier.height(8.dp))
                 Text("Commit author: ${m.session?.login}, no-reply email", style = T.Caption)
@@ -219,10 +227,18 @@ private fun Outcome(m: Model) {
             Text(t.message, style = T.Heading.copy(color = C.AccentText))
             // The Releases list stands in when GitHub gave no page for the draft itself.
             LinkRow(if (t.url.endsWith("/releases")) "Open the Releases list" else t.link) { context.browse(t.url) }
+            if (m.mergeable != null) {
+                Spacer(Modifier.height(8.dp))
+                BigButton("Merge", true) { m.merge() }
+            }
         }
         is Task.Failed -> Card {
             Text(t.message, style = T.Body.copy(color = C.Danger))
             t.url?.let { url -> LinkRow(if (url.endsWith("/releases")) "Open the Releases list" else "View on GitHub") { context.browse(url) } }
+            if (m.mergeable != null) {
+                Spacer(Modifier.height(8.dp))
+                BigButton("Try merge again", true) { m.merge() }
+            }
         }
     }
 }

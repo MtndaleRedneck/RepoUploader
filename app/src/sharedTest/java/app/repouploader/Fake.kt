@@ -40,7 +40,7 @@ class FakeGitHub : Transport {
         fun obj(vararg p: Pair<String, Any>) = JSONObject().apply { p.forEach { put(it.first, it.second) } }
         val r = "/repos/me/demo"
         val repo = obj("id" to 23, "full_name" to "me/demo", "default_branch" to defaultBranch, "private" to repoPrivate, "pushed_at" to "2")
-        fun pr(head: String) = obj("number" to 4, "base" to obj("sha" to base, "ref" to "main", "repo" to repo),
+        fun pr(head: String) = obj("number" to 4, "state" to "open", "base" to obj("sha" to base, "ref" to "main", "repo" to repo),
             "head" to obj("sha" to head, "ref" to branch, "repo" to repo))
         return when {
             path == "/login/device/code" -> ok(obj("device_code" to "d", "user_code" to "WDJB-MJHT", "interval" to 5, "expires_in" to 900))
@@ -56,6 +56,9 @@ class FakeGitHub : Transport {
             path == r -> ok(repo)
             path == "$r/branches/main" -> ok(obj("protection" to obj("required_status_checks" to obj("contexts" to JSONArray().apply { requiredCheck?.let { put(it) } }))))
             path == "$r/rules/branches/main" -> if (rulesDenied.isEmpty()) ok(JSONArray()) else Res(403, obj("message" to rulesDenied).toString())
+            key == "PUT $r/pulls/4/merge" -> ok(obj("merged" to true))
+            path.startsWith("$r/compare/") -> ok(obj("status" to "ahead", "files" to JSONArray().put(obj("filename" to "p.yml"))))
+            path == "$r/git/ref/heads/upload-x" -> if (branch.isEmpty()) Res(404, "{}") else ok(obj("object" to obj("sha" to "head$commits")))
             path == "$r/git/ref/heads/main" -> ok(obj("object" to obj("sha" to base)))
             path == "$r/git/blobs" -> {
                 val content = Base64.getDecoder().decode(JSONObject(req.file!!.readText()).getString("content"))

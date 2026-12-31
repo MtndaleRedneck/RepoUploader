@@ -1,6 +1,6 @@
-## RepoUploader 1.0
+## RepoUploader 1.1
 
-- First version. Share a file, pick a repository, check the list, send it as a pull request.
-- Draft releases with attached files, which you publish on GitHub.
-- Your workflows open on GitHub.
-- Optional blocked words, checked on your phone.
+- Workflow files can be uploaded, with a warning first. Needs the Workflows permission approved on GitHub.
+- Name the new branch yourself. It is filled in from a workflow file.
+- Merge from the app once the checks pass.
+- Signing out asks first.

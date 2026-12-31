@@ -120,6 +120,14 @@ class Model(
         private set
     var task by mutableStateOf<Task>(Task.Idle)
         private set
+    /** New branch name. Blank means the app makes one. */
+    var branch by mutableStateOf("")
+    var workflowFile by mutableStateOf(false)
+        private set
+    var mergeable by mutableStateOf<Uploaded?>(null)
+        private set
+    var merged by mutableStateOf(false)
+        private set
     var note by mutableStateOf<String?>(null)
 
     var tag by mutableStateOf("")
@@ -338,8 +346,10 @@ class Model(
         store.lastRepo = r.fullName
         folder = store.folder(r.fullName)
         task = Task.Idle
+        mergeable = null; merged = false
         existingRelease = null
         workflows = null; workflow = null; workflowError = null
+        aimWorkflow()
         refreshPreview()
         if (mode == Mode.WORKFLOW) loadWorkflows()
     }
@@ -405,6 +415,8 @@ class Model(
         previewJob?.cancel(); copyJob?.cancel()
         stagingDir?.deleteRecursively(); stagingDir = null
         picked.clear(); shared = false; task = Task.Idle
+        mergeable = null; merged = false; branch = ""
+        if (workflowFile) { workflowFile = false; folder = repo?.let { store.folder(it.fullName) }.orEmpty() }
         approved = null; preview = null; previewError = null; hits = emptyList(); checked = false
         note = null
         dropReview()
@@ -444,11 +456,22 @@ class Model(
                 if (epoch != generation) return@launch
                 stagingDir = dir; picked.addAll(got)
                 shared = fromShare; staging = false; promoted = true
+                aimWorkflow()
                 refreshPreview()
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { if (epoch == generation) { staging = false; note = if (e is Stop) e.message else "That file could not be read." } }
             finally { if (!promoted) dir.deleteRecursively() }
         }
+    }
+
+    /** A single workflow file goes to the workflows folder, with the branch it names filled in. Nothing is remembered. */
+    private fun aimWorkflow() {
+        val f = files.singleOrNull()
+        val text = f?.takeIf { it.size <= 1024 * 1024 }?.file?.readText()
+        workflowFile = f != null && text != null && WorkflowFile.looksLike(f.name, text)
+        if (!workflowFile) return
+        folder = WorkflowFile.FOLDER
+        branch = WorkflowFile.branch(text!!, repo?.defaultBranch ?: "main").orEmpty()
     }
 
     // --- preview
@@ -537,6 +560,9 @@ class Model(
         val plan = approved ?: return
         if (busy || staging || !current(plan)) return
         task = Task.Idle
+        note = null
+        val named = try { Paths.branch(branch, plan.repo.defaultBranch) } catch (e: Stop) { note = e.message; return }
+        approved = plan.copy(branch = named)
         pop = Pop.CONFIRM_UPLOAD
     }
 
@@ -548,7 +574,17 @@ class Model(
         // The account is fixed at the tap: every request checks it is still the same one.
         val epoch = generation
         val pub = publisher(epoch, account, blocked)
-        run({ progress -> pub.upload(plan) { s, m -> progress(s, m) } }, "Open pull request")
+        mergeable = null; merged = false
+        var result: Uploaded? = null
+        run({ progress -> pub.upload(plan) { s, m -> progress(s, m) }.also { result = it }.let { it.message to it.url } }, "Open pull request", { mergeable = result })
+    }
+
+    fun merge() {
+        val u = mergeable ?: return
+        val account = session ?: return
+        if (u.repo != repo) return
+        val pub = publisher(generation, account, blocked)
+        run({ progress -> progress(Step.MERGE, "Merging"); pub.merge(u) to u.url }, "Open pull request", { mergeable = null; merged = true })
     }
 
     /** Checks the release and fixes its commit, then shows it for approval. Nothing is written yet. */

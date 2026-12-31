@@ -5,13 +5,14 @@
 ## Signing in
 
 - **Sign in with GitHub.** The app shows a short code. You enter it on GitHub and approve the RepoUploader GitHub App, choosing all repositories or only the ones you pick.
-- **Or use a token.** Paste a GitHub token that can change contents and pull requests on your repositories, and read Actions, checks and statuses.
+- **Or use a token.** Paste a GitHub token that can change contents and pull requests on your repositories, change workflows, and read Actions, checks and statuses.
 
-The GitHub App asks to read and change code and pull requests, and to read Actions and check results. It cannot add or change workflow files.
+The GitHub App asks to read and change code and pull requests, and to read Actions and check results. It also asks to add and change workflow files.
 
 ## What it does
 
-- **Upload a file.** Pick a repository and folder, see what changes, check the full list, then open a pull request. Files go to GitHub as soon as you agree, so in a public repository they can be seen before the pull request opens. The app makes a temporary branch and waits for the checks. You review and merge the pull request on GitHub. The app never changes the main branch.
+- **Upload a file.** Pick a repository and folder, name the new branch if you like, check the full list, then upload. Files go to GitHub as soon as you agree, so in a public repository they can be seen before the pull request opens. The app waits for the checks and shows which files the merge would change. The main branch changes only when you tap Merge.
+- **Workflow files.** A workflow file goes to the workflows folder, with the branch it names filled in. It can run with the repository's stored keys as soon as it is uploaded, so the app warns you and asks you to agree. The app waits for the run to pass before it opens the pull request.
 - **Releases.** Pick a new tag. You check the repository, commit, notes and file list, then the app creates a draft release, uploads the files and reads the draft back. The draft is private while it fills, but GitHub has no way to lock it: anyone with write access to the repository could publish it early, which in a public repository shows the files to everyone, so you are asked to agree to that first. The app stops uploading if it sees the draft was published. You check it and publish it on GitHub. File names cannot have spaces.
 - **Workflows.** Pick one and the app opens its page on GitHub, where you run it.
 

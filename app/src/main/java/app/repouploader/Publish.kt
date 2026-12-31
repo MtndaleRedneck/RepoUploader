@@ -21,7 +21,12 @@ open class Stop(message: String, val url: String? = null) : Exception(message)
 class PreviewChanged(url: String? = null) : Stop("The repository changed after the preview. Check a fresh preview before publishing again.", url)
 
 data class PlannedFile(val path: String, val picked: Picked, val old: Existing?, val blob: String)
-data class PublishPlan(val repo: Repo, val base: String, val folder: String, val files: List<PlannedFile>, val message: String)
+data class PublishPlan(val repo: Repo, val base: String, val folder: String, val files: List<PlannedFile>, val message: String, val branch: String = "") {
+    val workflow: Boolean get() = files.any { it.path.startsWith(WorkflowFile.FOLDER + "/", true) }
+}
+
+/** A pull request whose checks passed, ready for the user to merge. */
+data class Uploaded(val message: String, val url: String, val repo: Repo, val number: Int, val head: String)
 
 /** Everything a draft release will contain, fixed before the user agrees to it. */
 data class ReleasePlan(val repo: Repo, val base: String, val tag: String, val name: String, val notes: String, val files: List<Picked>, val hashes: List<String>)
@@ -38,6 +43,17 @@ object Paths {
         val parts = s.replace('\\', '/').split('/').map { it.trim() }.filter { it.isNotEmpty() }
         if (parts.any { it == "." || it == ".." || it.equals(".git", true) }) throw Stop("That folder name is not allowed.")
         return parts.joinToString("/")
+    }
+
+    /** Blank means "make one up". Anything git or GitHub would refuse or rewrite is stopped here. */
+    fun branch(s: String, defaultBranch: String): String {
+        val b = s.trim()
+        if (b.isEmpty()) return ""
+        val bad = b.length > 200 || b.any { it <= ' ' || it in "~^:?*[\\" } || b.startsWith("-") || b.startsWith("refs/") ||
+            ".." in b || "@{" in b || b == "@" || b.split('/').any { it.isEmpty() || it.startsWith(".") || it.endsWith(".") || it.endsWith(".lock") }
+        if (bad) throw Stop("That branch name is not allowed. Use letters, numbers and dashes.")
+        if (b == defaultBranch) throw Stop("Pick a new branch name. $b is the main branch.")
+        return b
     }
 
     fun fileName(s: String): String {
@@ -170,8 +186,6 @@ class Publisher(
         files.firstOrNull { it.size > MAX_COMMIT_FILE }?.let { throw Stop("A file is over 40 MB. Attach it to a release instead.") }
         val dir = Paths.folder(folder)
         val paths = files.map { Paths.join(dir, it.name) }
-        // A workflow file can run with the repository's secrets as soon as its branch is pushed.
-        if (paths.any { it.startsWith(".github/workflows/", true) }) throw Stop("Workflow files can't be uploaded from this app. Add them on GitHub.")
         if (paths.toSet().size != paths.size) throw Stop("Two of the files have the same name.")
         val messages = (0..files.size).map { Paths.commitMessage(paths, it) }.distinct()
         check(listOf("Folder" to dir) + paths.map { "Path" to it } + messages.map { "Commit message" to it }, files)
@@ -184,13 +198,13 @@ class Publisher(
     }
 
     /** Open a PR against the reviewed base. Never modify the target branch through the refs API. */
-    fun upload(plan: PublishPlan, progress: (Step, String) -> Unit): Pair<String, String> {
+    fun upload(plan: PublishPlan, progress: (Step, String) -> Unit): Uploaded {
         val repo = plan.repo
         val r = "/repos/${repo.fullName}"
         if (plan.files.any { blobSha(it.picked.file) != it.blob }) throw Stop("A staged file changed. Choose it again.")
         val paths = plan.files.map { it.path }
         val messages = (0..paths.size).map { Paths.commitMessage(paths, it) }.distinct()
-        check(listOf("Folder" to plan.folder) + paths.map { "Path" to it } + messages.map { "Commit message" to it }, plan.files.map { it.picked })
+        check(listOf("Folder" to plan.folder, "Branch name" to plan.branch) + paths.map { "Path" to it } + messages.map { "Commit message" to it }, plan.files.map { it.picked })
         fun verifyBase(url: String? = null) {
             gh.verifyRepo(repo)
             if (headOf(repo) != plan.base) throw PreviewChanged(url)
@@ -205,26 +219,36 @@ class Publisher(
             // No second PR for the same reviewed content while the first request may have landed.
             throw Stop("This exact upload already started. Check the earlier attempt on GitHub before making any changes.", url)
         }
-        val branch = "repouploader/${UUID.randomUUID()}"
+        val wanted = Paths.branch(plan.branch, repo.defaultBranch)
+        val branch = wanted.ifEmpty { "repouploader/${UUID.randomUUID()}" }
+        if (wanted.isNotEmpty() && gh.find("$r/git/ref/heads/${GitHub.path(wanted)}") != null)
+            throw Stop("A branch named $wanted already exists. Pick another name.", "https://github.com/${repo.fullName}/tree/${GitHub.path(wanted)}")
         progress(Step.PULL_REQUEST, "Uploading")
         val blobs = plan.files.map { f ->
             val sha = gh.blob(repo.fullName, f.picked.file)
             if (sha != f.blob) throw Stop("GitHub did not store the expected file. No pull request was opened.")
             f.path to sha
         }
-        val head = commit(repo, plan.base, plan.message, blobs)
+        val pushed = try { commit(repo, plan.base, plan.message, blobs) }
+        catch (e: ApiError) { throw if (plan.workflow && e.code in listOf(403, 404)) Stop(NO_WORKFLOW_PERMISSION) else e }
         verifyBase()
         val ref = "$r/git/ref/heads/${GitHub.path(branch)}"
         val branchUrl = "https://github.com/${repo.fullName}/tree/${GitHub.path(branch)}"
         journal?.save(key, "tree/${GitHub.path(branch)}")
-        try { gh.call("POST", "$r/git/refs", JSONObject().put("ref", "refs/heads/$branch").put("sha", head)) }
+        try { gh.call("POST", "$r/git/refs", JSONObject().put("ref", "refs/heads/$branch").put("sha", pushed)) }
         catch (e: Exception) {
             var read = false // a failed read is not proof the branch is absent
             val actual = try { gh.find(ref)?.let { JSONObject(it).getJSONObject("object").getString("sha") }.also { read = true } } catch (_: Exception) { null }
             // GitHub refused outright and the branch is not there: nothing happened, so a retry is allowed.
-            if (read && actual == null && e is ApiError && e.code in 400..499) { journal?.remove(key); throw e }
-            if (actual != head) throw Stop("Could not confirm that GitHub created the upload branch. Check GitHub before trying again.", branchUrl)
+            if (read && actual == null && e is ApiError && e.code in 400..499) {
+                journal?.remove(key)
+                throw if (plan.workflow && e.code in listOf(403, 404)) Stop(NO_WORKFLOW_PERMISSION) else e
+            }
+            if (actual != pushed) throw Stop("Could not confirm that GitHub created the upload branch. Check GitHub before trying again.", branchUrl)
         }
+        verifyBase(branchUrl)
+        // A workflow file may run as soon as it lands and add its own commit. Wait for it before the pull request.
+        val head = if (plan.workflow) afterWorkflow(plan, branch, pushed, progress) else pushed
         verifyBase(branchUrl)
         fun findPr(): JSONObject? = gh.getArray("$r/pulls?state=all&head=${GitHub.seg(repo.fullName.substringBefore('/') + ":" + branch)}&base=${GitHub.seg(repo.defaultBranch)}")
             .let { if (it.length() == 1) it.getJSONObject(0) else null }
@@ -249,7 +273,70 @@ class Publisher(
         waitForChecks(repo, head, url, progress)
         verifyBase(url)
         verifyPr(gh.get("$r/pulls/$number"))
-        return "The checks seen so far passed. Merge it on GitHub to publish." to url
+        return Uploaded("Checks passed. ${changed(repo, plan.base, head)}", url, repo, number, head)
+    }
+
+    private fun changed(repo: Repo, base: String, head: String): String = try {
+        val files = gh.get("/repos/${repo.fullName}/compare/$base...$head").getJSONArray("files")
+        val names = (0 until files.length()).map { files.getJSONObject(it).getString("filename") }
+        "Merging changes ${names.size} ${if (names.size == 1) "file" else "files"}: " +
+            names.take(8).joinToString(", ") + if (names.size > 8) " and more." else "."
+    } catch (e: Exception) { "Could not list the changed files, so look at the pull request before merging." }
+
+    /** Waits for the runs the pushed commit started, then returns where the branch now points. */
+    private fun afterWorkflow(plan: PublishPlan, branch: String, pushed: String, progress: (Step, String) -> Unit): String {
+        val repo = plan.repo
+        val r = "/repos/${repo.fullName}"
+        val actions = "https://github.com/${repo.fullName}/actions"
+        val expected = plan.files.any { it.path.startsWith(WorkflowFile.FOLDER + "/", true) && WorkflowFile.runsOnPush(it.picked.file.readText(), branch) }
+        val started = now()
+        var settled = 0
+        while (now() - started < CHECK_LIMIT) {
+            val runs = try { checkPages("$r/actions/runs?head_sha=$pushed", "workflow_runs") }
+                catch (e: Exception) { throw Stop("Could not follow the workflow run. The branch is uploaded and no pull request was opened.", actions) }
+            var pending = false
+            for (run in runs) {
+                if (run.optString("status") != "completed") pending = true
+                else if (run.optString("conclusion") !in setOf("success", "neutral", "skipped"))
+                    throw Stop("The workflow did not pass. No pull request was opened.", actions)
+            }
+            val elapsed = now() - started
+            if (runs.isNotEmpty() && !pending) { if (++settled >= 2 && elapsed >= MIN_WAIT) break } else settled = 0
+            if (runs.isEmpty() && elapsed >= NO_CHECKS_AFTER) {
+                if (expected) throw Stop("The workflow did not start. The branch is uploaded and no pull request was opened.", actions)
+                break
+            }
+            progress(Step.CHECKS, if (runs.isEmpty()) "Waiting for the workflow to start" else "Workflow running")
+            pause(POLL)
+        }
+        if (now() - started >= CHECK_LIMIT) throw Stop("The workflow is still running. No pull request was opened yet.", actions)
+        val url = "https://github.com/${repo.fullName}/tree/${GitHub.path(branch)}"
+        val head = gh.get("$r/git/ref/heads/${GitHub.path(branch)}").getJSONObject("object").getString("sha")
+        // Only commits on top of ours are accepted, never a replaced branch.
+        if (head != pushed && gh.get("$r/compare/$pushed...$head").getString("status") != "ahead")
+            throw Stop("The branch was changed in an unexpected way. Check it on GitHub.", url)
+        return head
+    }
+
+    /** Merges the pull request, only if it still points at the commit whose checks passed. */
+    fun merge(u: Uploaded): String {
+        val repo = u.repo
+        val path = "/repos/${repo.fullName}/pulls/${u.number}"
+        gh.verifyRepo(repo)
+        val pr = gh.get(path)
+        val base = pr.getJSONObject("base")
+        if (pr.optString("state") != "open" || pr.getJSONObject("head").getString("sha") != u.head ||
+            base.getString("ref") != repo.defaultBranch || base.getJSONObject("repo").getLong("id") != repo.id)
+            throw Stop("The pull request changed since its checks passed. Look at it on GitHub.", u.url)
+        val done = try { gh.obj("PUT", "$path/merge", JSONObject().put("sha", u.head)) }
+            catch (e: Stop) { throw e }
+            catch (e: Exception) {
+                val merged = try { gh.get(path).optBoolean("merged") } catch (_: Exception) { false }
+                if (!merged) throw Stop("GitHub did not merge it. Open the pull request to see why.", u.url)
+                return "Merged into ${repo.defaultBranch}."
+            }
+        if (!done.optBoolean("merged")) throw Stop("GitHub did not merge it. Open the pull request to see why.", u.url)
+        return "Merged into ${repo.defaultBranch}."
     }
 
     /** Read all pages, refusing incomplete, capped, unscoped or inconsistent results. */
@@ -465,6 +552,7 @@ class Publisher(
     }
 
     companion object {
+        const val NO_WORKFLOW_PERMISSION = "GitHub refused the workflow file. Approve the Workflows permission for RepoUploader on GitHub, or use a token that has it."
         const val PARTLY = "The release may be only partly filled. Check it on GitHub before publishing."
         const val PUBLISHED_EARLY = "This release was published while it was being filled. Check it on GitHub now."
         const val POLL = 5_000L

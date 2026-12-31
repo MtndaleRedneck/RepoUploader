@@ -109,10 +109,10 @@ class CoreFlowTest {
             device.findObject(By.text("Review upload")).click()
             see("Check before sending")
             shot("2-confirm")
-            see("Send and open pull request")
+            see("Upload")
             swipeToEndOfList()
-            device.findObject(By.text("Send and open pull request")).click()
-            see("The checks seen so far passed")
+            device.findObject(By.text("Upload")).click()
+            see("Checks passed")
             shot("3-published")
         }
         assertFalse(fake.log.any { it.startsWith("PATCH") })
