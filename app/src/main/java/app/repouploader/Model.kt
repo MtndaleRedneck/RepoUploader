@@ -333,7 +333,12 @@ class Model(
                 repos = list; store.repos = list
                 val keep = repo?.let { old -> list.firstOrNull { it.id == old.id && it.fullName == old.fullName && it.isPrivate == old.isPrivate } }
                 if (keep == null && repo != null) store.lastRepo = ""
-                if (keep != repo) { repo = keep; folder = keep?.let { store.folder(it.fullName) }.orEmpty(); refreshPreview() }
+                // A new push time alone is not a change: the reviewed folder, preview and pull request stay.
+                if (keep?.copy(pushedAt = "") != repo?.copy(pushedAt = "")) {
+                    repo = keep; folder = keep?.let { store.folder(it.fullName) }.orEmpty()
+                    aimWorkflow()
+                    refreshPreview()
+                }
                 if (list.isEmpty()) note = "No repositories yet. Tap Choose repositories in Settings."
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) { if (epoch == generation) note = message(e) } finally { if (epoch == generation) reposBusy = false }
@@ -342,7 +347,7 @@ class Model(
 
     fun selectRepo(r: Repo) {
         pop = Pop.NONE
-        if (busy || r == repo) return
+        if (busy || r.copy(pushedAt = "") == repo?.copy(pushedAt = "")) return
         repo = r
         store.lastRepo = r.fullName
         folder = store.folder(r.fullName)

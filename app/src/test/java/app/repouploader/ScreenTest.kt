@@ -123,7 +123,27 @@ class ScreenTest {
         assertEquals(".github/workflows", m.folder)
         assertEquals("upload-x", m.branch)
         shoot(m, "workflow-file")
+        share(m, "notes.txt", "hello")
+        m.setTargetFolder(".github/workflows"); idle()
+        assertTrue(!m.workflowFile && m.approved?.workflow == true)
+        shoot(m, "workflow-folder")
         assertTrue(fake.log.none { it.startsWith("POST") })
+    }
+
+    @Test fun aRepositoryRefreshKeepsTheWorkflowTarget() {
+        val m = model(true)
+        share(m, "publish-x.yml", "name: Publish\non:\n  push:\n    branches: [upload-x]\njobs:\n  a:\n    runs-on: ubuntu-latest\n")
+        m.loadRepos(); idle()
+        assertTrue(fake.log.any { it.endsWith("/repositories") })
+        assertEquals(".github/workflows", m.folder)
+        assertEquals("upload-x", m.branch)
+        assertEquals(".github/workflows/publish-x.yml", m.preview?.single()?.path)
+
+        // A real change to the repository resets the folder, so the workflow is aimed again.
+        fake.defaultBranch = "trunk"
+        m.loadRepos(); idle()
+        assertEquals("trunk", m.repo?.defaultBranch)
+        assertEquals(".github/workflows", m.folder)
     }
 
     @Test fun releaseIsReviewedBeforeAnythingIsWritten() {

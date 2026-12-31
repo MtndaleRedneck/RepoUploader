@@ -89,8 +89,11 @@ fun MainScreen(m: Model) {
                 )
             }
         }
-        if (m.mode == Mode.UPLOAD && m.workflowFile) Card {
-            Text("This is a workflow file", style = T.Heading.copy(color = C.Danger))
+        // The warning follows where the files are going as well as what they look like.
+        val toWorkflows = m.approved?.workflow == true ||
+            (m.files.isNotEmpty() && "${m.folder}/".startsWith("${WorkflowFile.FOLDER}/", true))
+        if (m.mode == Mode.UPLOAD && (m.workflowFile || toWorkflows)) Card {
+            Text(if (m.workflowFile) "This is a workflow file" else "This goes in the workflows folder", style = T.Heading.copy(color = C.Danger))
             Text(WORKFLOW_WARNING, style = T.Body)
         }
         Tabs(m)

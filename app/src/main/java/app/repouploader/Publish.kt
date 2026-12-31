@@ -285,8 +285,11 @@ class Publisher(
         }
         verifyPr(pr)
         waitForChecks(repo, head, url, progress)
-        verifyBase(url)
-        verifyPr(gh.get("$r/pulls/$number"))
+        try {
+            verifyBase(url)
+            verifyPr(gh.get("$r/pulls/$number"))
+        } catch (e: Stop) { throw e }
+        catch (e: Exception) { throw Stop("Could not recheck the pull request. Open it on GitHub.", url) }
         return Uploaded("Checks passed. ${changed(repo, plan.base, head)}", url, repo, number, head)
     }
 
