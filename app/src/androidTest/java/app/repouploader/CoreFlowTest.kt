@@ -60,6 +60,15 @@ class CoreFlowTest {
         return fake to intent
     }
 
+    /** A shared file opens the repository list, the one thing to choose. */
+    private fun pickRepo() {
+        see("Search your repositories")
+        val row = device.wait(Until.findObject(By.text("demo")), 30_000)
+        assertNotNull("No repository row", row)
+        row.click()
+        device.wait(Until.gone(By.textContains("Search your repositories")), 10_000)
+    }
+
     private fun swipeToEndOfList() {
         var tries = 0
         while (tries++ < 8 && device.wait(Until.hasObject(By.textContains("Scroll to the end")), 2_000)) {
@@ -73,6 +82,7 @@ class CoreFlowTest {
     @Test fun aLongReleaseMustBeReadToTheEnd() {
         val (fake, intent) = launchShared("change-log.md")
         ActivityScenario.launch<MainActivity>(intent).use {
+            pickRepo()
             see("change-log.md")
             instrumentation.runOnMainSync {
                 val m = (context.applicationContext as App).model
@@ -103,8 +113,7 @@ class CoreFlowTest {
     @Test fun shareAFileAndPublishIt() {
         val (fake, intent) = launchShared("release-notes.md")
         ActivityScenario.launch<MainActivity>(intent).use {
-            see("Choose a repository")
-            device.findObject(By.textContains("me/demo")).click()
+            pickRepo()
             see("release-notes.md")
             see("lines added")
             shot("1-preview")

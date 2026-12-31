@@ -1,5 +1,8 @@
 package app.repouploader
 
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -206,12 +209,15 @@ fun HeaderTile(g: Glyph, label: String, onClick: () -> Unit) {
     }
 }
 
-/** The app's own icon, cropped the way a launcher crops it. */
+/** The app's own launcher icon, drawn by Android so it takes the same shape as on the home screen. */
 @Composable
 fun AppIcon(size: Dp) {
-    Box(Modifier.size(size).clip(RoundedCornerShape(size * 0.3f)), contentAlignment = Alignment.Center) {
-        listOf(R.drawable.ic_bg, R.drawable.ic_fg).forEach {
-            androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(it), null, Modifier.requiredSize(size * 1.5f))
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val icon = androidx.compose.runtime.remember(context) { context.getDrawable(R.mipmap.ic_launcher)!!.mutate() }
+    androidx.compose.foundation.Canvas(Modifier.size(size)) {
+        drawIntoCanvas {
+            icon.setBounds(0, 0, this.size.width.toInt(), this.size.height.toInt())
+            icon.draw(it.nativeCanvas)
         }
     }
 }
