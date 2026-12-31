@@ -115,6 +115,18 @@ class ScreenTest {
         shoot(m, "published")
     }
 
+    @Test fun sharedWorkflowFileFillsInFolderAndBranch() {
+        val m = model(true)
+        share(m, "publish-x.yml", "name: Publish\non:\n  push:\n    branches: [upload-x]\njobs:\n  a:\n    runs-on: ubuntu-latest\n")
+        assertEquals(Pop.REPO, m.pop)
+        m.pop = Pop.NONE; idle()
+        assertTrue(m.workflowFile)
+        assertEquals(".github/workflows", m.folder)
+        assertEquals("upload-x", m.branch)
+        shoot(m, "workflow-file")
+        assertTrue(fake.log.none { it.startsWith("POST") })
+    }
+
     @Test fun releaseIsReviewedBeforeAnythingIsWritten() {
         val m = model(true)
         share(m, "app-1.0.apk", "x")
