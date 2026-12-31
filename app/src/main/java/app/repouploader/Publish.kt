@@ -237,6 +237,9 @@ class Publisher(
         val branch = wanted.ifEmpty { "repouploader/${UUID.randomUUID()}" }
         if (wanted.isNotEmpty() && gh.find("$r/git/ref/heads/${GitHub.path(wanted)}") != null)
             throw Stop("A branch named $wanted already exists. Pick another name.", "https://github.com/${repo.fullName}/tree/${GitHub.path(wanted)}")
+        // Read before anything is written: each of these has to show its own passing run.
+        val expected = plan.files.filter { WorkflowFile.isWorkflowPath(it.path) && WorkflowFile.runsOnPush(it.picked.file.readText(), branch, paths) }
+            .map { it.path }.toSet()
         progress(Step.PULL_REQUEST, "Uploading")
         val blobs = plan.files.map { f ->
             val sha = gh.blob(repo.fullName, f.picked.file)
@@ -262,7 +265,7 @@ class Publisher(
         }
         verifyBase(branchUrl)
         // A workflow file may run as soon as it lands and add its own commit. Wait for it before the pull request.
-        val head = if (plan.workflow) afterWorkflow(plan, branch, pushed, progress) else pushed
+        val head = if (plan.workflow) afterWorkflow(plan, branch, pushed, expected, progress) else pushed
         verifyBase(branchUrl)
         fun findPr(): JSONObject? = gh.getArray("$r/pulls?state=all&head=${GitHub.seg(repo.fullName.substringBefore('/') + ":" + branch)}&base=${GitHub.seg(repo.defaultBranch)}")
             .let { if (it.length() == 1) it.getJSONObject(0) else null }
@@ -301,12 +304,10 @@ class Publisher(
     } catch (e: Exception) { "Could not list the changed files, so look at the pull request before merging." }
 
     /** Waits for the runs the pushed commit started, then returns where the branch now points. */
-    private fun afterWorkflow(plan: PublishPlan, branch: String, pushed: String, progress: (Step, String) -> Unit): String {
+    private fun afterWorkflow(plan: PublishPlan, branch: String, pushed: String, expected: Set<String>, progress: (Step, String) -> Unit): String {
         val repo = plan.repo
         val r = "/repos/${repo.fullName}"
         val actions = "https://github.com/${repo.fullName}/actions"
-        val paths = plan.files.map { it.path }
-        val expected = plan.files.any { it.path.startsWith(WorkflowFile.FOLDER + "/", true) && WorkflowFile.runsOnPush(it.picked.file.readText(), branch, paths) }
         val started = now()
         var settled = 0
         while (now() - started < CHECK_LIMIT) {
@@ -319,10 +320,14 @@ class Publisher(
                     throw Stop("The workflow did not pass. No pull request was opened.", actions)
             }
             val elapsed = now() - started
-            if (runs.isNotEmpty() && !pending) { if (++settled >= 2 && elapsed >= MIN_WAIT) break } else settled = 0
-            if (runs.isEmpty() && elapsed >= NO_CHECKS_AFTER) {
-                if (expected) throw Stop("The workflow did not start. The branch is uploaded and no pull request was opened.", actions)
-                break
+            // Another workflow passing says nothing about an uploaded one, so each is matched by its own file.
+            val missing = expected - runs.filter {
+                it.optString("event") == "push" && it.optString("head_branch") == branch && it.optString("head_sha") == pushed
+            }.map { it.optString("path").substringBefore('@') }.toSet()
+            if (runs.isNotEmpty() && !pending && missing.isEmpty()) { if (++settled >= 2 && elapsed >= MIN_WAIT) break } else settled = 0
+            if (elapsed >= NO_CHECKS_AFTER) {
+                if (missing.isNotEmpty()) throw Stop("The workflow did not start. The branch is uploaded and no pull request was opened.", actions)
+                if (runs.isEmpty()) break
             }
             progress(Step.CHECKS, if (runs.isEmpty()) "Waiting for the workflow to start" else "Workflow running")
             pause(POLL)

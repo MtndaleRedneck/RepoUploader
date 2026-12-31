@@ -28,6 +28,11 @@ class FakeGitHub : Transport {
     var defaultBranch = "main"
     var onTokenRefresh: () -> Unit = {}
     var userDrops = 0
+    var workflowPath = ".github/workflows/p.yml"
+    /** How many times the run list is read before the uploaded workflow's own run shows. */
+    var ownRunAfter = 0
+    var otherRun = false
+    private var runReads = 0
     private val assets = JSONArray()
     var existing: String? = null
     private var commits = 0
@@ -81,8 +86,11 @@ class FakeGitHub : Transport {
             key == "POST $r/pulls" || path == "$r/pulls/4" -> ok(pr("head$commits"))
             path == "$r/actions/runs" -> {
                 val a = JSONArray()
-                repeat(runs) { a.put(obj("id" to it+1, "head_sha" to "head$commits", "name" to "build", "status" to "completed", "conclusion" to checkConclusion)) }
-                ok(obj("workflow_runs" to a, "total_count" to runs))
+                fun run(id: Int, file: String) = obj("id" to id, "head_sha" to "head$commits", "head_branch" to branch, "event" to "push",
+                    "path" to file, "name" to "build", "status" to "completed", "conclusion" to checkConclusion)
+                if (runReads++ >= ownRunAfter) repeat(runs) { a.put(run(it + 1, workflowPath)) }
+                if (otherRun) a.put(run(99, ".github/workflows/other.yml"))
+                ok(obj("workflow_runs" to a, "total_count" to a.length()))
             }
             path.endsWith("/check-runs") -> if (canReadChecks) ok(obj("total_count" to 0, "check_runs" to JSONArray())) else Res(403, "{}")
             path.endsWith("/status") -> ok(obj("total_count" to 0, "statuses" to JSONArray(), "state" to "pending"))

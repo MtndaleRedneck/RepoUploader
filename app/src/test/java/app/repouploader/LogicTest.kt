@@ -244,6 +244,29 @@ class LogicTest {
         assertThrows(Stop::class.java) { Paths.branch("main", "main") }
     }
 
+    @Test fun anotherWorkflowPassingDoesNotStandInForTheUploadedOne() {
+        val f = FakeGitHub().apply { otherRun = true; ownRunAfter = 1000 }
+        val pub = publisher(f)
+        val plan = pub.prepare(repo, ".github/workflows", listOf(file("p.yml", yml))).copy(branch = "upload-x")
+        assertThrows(Stop::class.java) { pub.upload(plan) { _, _ -> } }
+        assertTrue(f.log.none { it == "POST /repos/me/demo/pulls" })
+    }
+
+    @Test fun aLateRunOfTheUploadedWorkflowIsWaitedFor() {
+        val f = FakeGitHub().apply { otherRun = true; ownRunAfter = 4 }
+        val pub = publisher(f)
+        val plan = pub.prepare(repo, ".github/workflows", listOf(file("p.yml", yml))).copy(branch = "upload-x")
+        pub.upload(plan) { _, _ -> }
+        assertTrue(f.log.count { it == "GET /repos/me/demo/actions/runs" } > 4)
+        assertTrue(f.log.any { it == "POST /repos/me/demo/pulls" })
+    }
+
+    @Test fun aListThatRunsOverLinesIsReadWhole() {
+        val on = "on:\n  push:\n    branches: [main,\n      upload-x]\n    paths: [\"src/**\",\n      \".github/**\"]\njobs:\n  a:\n"
+        assertTrue(WorkflowFile.runsOnPush(on, "upload-x", listOf(".github/workflows/p.yml")))
+        assertTrue(WorkflowFile.runsOnPush("on: [push\njobs:", "upload-x", emptyList()))
+    }
+
     @Test fun aPushIsExpectedUnlessTheFileRulesItOut() {
         val own = listOf(".github/workflows/p.yml")
         fun runs(on: String) = WorkflowFile.runsOnPush("$on\njobs:\n  a:\n", "upload-x", own)
@@ -255,7 +278,7 @@ class LogicTest {
         assertTrue(runs("on:\n  push:\n    paths-ignore: ['docs/**']"))
         assertTrue(runs("on:\n  push:\n    branches: ['upload-*']"))
         assertTrue(runs("on:\n  push:\n    branches: *names"))
-        assertTrue(runs("on: {push: {branches: [other]}}"))
+        assertTrue(!runs("on: {push: {branches: [other]}}"))
         assertTrue(!runs("on:\n  push:\n    paths:\n      - \"src/**\""))
         assertTrue(!runs("on:\n  push:\n    paths-ignore: ['.github/**']"))
         assertTrue(!runs("on:\n  push:\n    branches: [main]"))
