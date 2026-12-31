@@ -545,7 +545,9 @@ class Model(
         val account = session ?: return
         if (!current(plan)) return
         pop = Pop.NONE
-        val pub = publisher(generation, account, blocked)
+        // The account is fixed at the tap: every request checks it is still the same one.
+        val epoch = generation
+        val pub = publisher(epoch, account, blocked)
         run({ progress -> pub.upload(plan) { s, m -> progress(s, m) } }, "Open pull request")
     }
 
@@ -579,7 +581,8 @@ class Model(
         if (busy || staging || plan.repo != repo || plan.files != files.toList()) return
         pop = Pop.NONE
         releasePlan = null
-        val pub = publisher(generation, account, blocked)
+        val epoch = generation
+        val pub = publisher(epoch, account, blocked)
         val done = "Draft release ready for commit ${plan.base}. Check it on GitHub before you tap Publish there, and don't publish if the tag ${plan.tag} was made by something else."
         run({ progress -> done to pub.release(plan) { progress(null, it) } }, "Open draft release") { tag = ""; title = ""; notes = "" }
     }

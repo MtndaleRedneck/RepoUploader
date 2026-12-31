@@ -397,9 +397,9 @@ class Publisher(
             return verifyDraft(plan, id, url)
         } catch (e: Stop) {
             if (e.url != null) throw e
-            throw Stop("${e.message} The release may be only partly filled. Check it on GitHub before publishing.", url)
+            throw Stop("${e.message} $PARTLY", url)
         } catch (e: Exception) {
-            throw Stop("Something failed while filling the release, so it may be only partly filled. Check it on GitHub before publishing.", url)
+            throw Stop("Something failed while filling the release. $PARTLY", url)
         }
     }
 
@@ -409,8 +409,8 @@ class Publisher(
      */
     private fun requireStillDraft(repo: Repo, id: Long, url: String) {
         val draft = try { gh.get("/repos/${repo.fullName}/releases/$id").getBoolean("draft") }
-        catch (e: Stop) { throw Stop(e.message!!, url) }
-        catch (e: Exception) { throw Stop("Could not confirm the release is still a draft, so nothing more was sent. Check it on GitHub.", url) }
+        catch (e: Stop) { throw Stop("${e.message} $PARTLY", url) }
+        catch (e: Exception) { throw Stop("Could not confirm the release is still a draft, so nothing more was sent. $PARTLY", url) }
         if (!draft) throw Stop(PUBLISHED_EARLY, url)
     }
 
@@ -453,13 +453,17 @@ class Publisher(
             gh.verifyRepo(repo)
             requireStillDraft(repo, id, url)
             progress("Uploading ${file.name}")
+            // Stop at the first failure. Nothing is retried, since the file may have arrived even so.
             try { gh.uploadAsset(repo.fullName, id, file.name, file.file) }
-            catch (e: Stop) { throw Stop(e.message!!, url) }
-            catch (_: Exception) { /* Confirmed afterwards; never blindly retried. */ }
+            catch (e: Exception) {
+                val why = if (e is Stop || e is ApiError) " ${e.message}" else " The connection failed."
+                throw Stop("Uploading ${file.name} did not finish.$why $PARTLY", url)
+            }
         }
     }
 
     companion object {
+        const val PARTLY = "The release may be only partly filled. Check it on GitHub before publishing."
         const val PUBLISHED_EARLY = "This release was published while it was being filled. Check it on GitHub now."
         const val POLL = 5_000L
         const val MIN_WAIT = 20_000L

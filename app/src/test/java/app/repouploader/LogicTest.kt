@@ -164,6 +164,16 @@ class LogicTest {
         assertTrue(e.message!!.contains("partly filled"))
     }
 
+    @Test fun aFailedFileUploadStopsAtOnceAndSaysSo() {
+        val f = FakeGitHub().apply { failUpload = true }
+        val pub = publisher(f)
+        val plan = pub.prepareRelease(repo, "v1", "", "n", listOf(file("a.apk", "x"), file("b.apk", "y")))
+        val e = assertThrows(Stop::class.java) { pub.release(plan) {} }
+        assertTrue(e.message!!, e.message!!.startsWith("Uploading a.apk did not finish.") && e.message!!.endsWith(Publisher.PARTLY))
+        assertEquals("https://github.com/me/demo/releases/tag/untagged-1", e.url)
+        assertEquals(1, f.log.count { it == "POST /repos/me/demo/releases/9/assets" })
+    }
+
     @Test fun releaseNamesWithSpacesAreRefusedBeforeSending() {
         val f = FakeGitHub()
         assertThrows(Stop::class.java) { publisher(f).prepareRelease(repo, "v1", "", "n", listOf(file("my app.apk", "x"))) }
