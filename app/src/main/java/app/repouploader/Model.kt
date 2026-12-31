@@ -189,7 +189,7 @@ class Model(
     /** Forgets a release review and closes either review sheet. */
     private fun dropReview() {
         releasePlan = null
-        if (pop == Pop.CONFIRM_UPLOAD || pop == Pop.CONFIRM_RELEASE) pop = Pop.NONE
+        if (pop == Pop.CONFIRM_RELEASE) pop = Pop.NONE
     }
 
     /** Reads an imported or pasted list. Returns a message for the user. */
