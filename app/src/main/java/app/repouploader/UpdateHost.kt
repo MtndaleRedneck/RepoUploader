@@ -1,5 +1,6 @@
 package app.repouploader
 
+import androidx.compose.foundation.layout.heightIn
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -41,7 +42,7 @@ private var checkedThisProcess = false
 
 /** The always-on update check: asks GitHub once per cold open, offers the update, and stays quiet when offline. */
 @Composable
-fun UpdateHost(store: Store) {
+fun UpdateHost() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var updateUi by remember { mutableStateOf<UpdateUi?>(null) }
@@ -86,7 +87,6 @@ fun UpdateHost(store: Store) {
         if (checkedThisProcess) return@LaunchedEffect
         checkedThisProcess = true
         val info = withContext(Dispatchers.IO) { Updater.check(current) } ?: return@LaunchedEffect
-        if (info.versionName == store.skippedVersion) return@LaunchedEffect
         updateUi = UpdateUi.Offer(info)
     }
 
@@ -159,7 +159,11 @@ fun UpdateHost(store: Store) {
     }
 }
 
-/** Dialog buttons: the confirm is the accent button, the others are dark, all 48dp. */
+/** Dialog buttons: the confirm is the accent button, the dismiss is flat and dark, all 48dp. */
 @Composable
-private fun DialogButton(text: String, primary: Boolean = false, onClick: () -> Unit) =
-    SmallButton(text, Modifier.fillMaxWidth(), accent = primary, onClick = onClick)
+internal fun DialogButton(text: String, primary: Boolean = false, onClick: () -> Unit) {
+    if (primary) SmallButton(text, Modifier.fillMaxWidth(), accent = true, onClick = onClick)
+    else Press(Modifier.fillMaxWidth().heightIn(min = 48.dp), onClick = onClick, fill = Modifier.background(C.Raised)) {
+        Text(text, style = T.Button)
+    }
+}

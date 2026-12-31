@@ -1,5 +1,7 @@
 package app.repouploader
 
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -62,7 +64,7 @@ fun SettingsScreen(m: Model) {
             Spacer(Modifier.height(8.dp))
             Press(Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = Flat, label = "Vibrate on press, " + if (Feel.vibrate) "on" else "off", onClick = { m.setVibrate(!Feel.vibrate) }) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Vibrate on press", style = T.Body, modifier = Modifier.weight(1f))
+                    Text("Vibrate on press", style = T.Body.copy(fontSize = 15.sp), modifier = Modifier.weight(1f))
                     Switch(Feel.vibrate)
                 }
             }
@@ -70,7 +72,7 @@ fun SettingsScreen(m: Model) {
         Card("Feedback & bugs") {
             Press(Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = Flat, onClick = { m.open(Screen.FEEDBACK) }) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Send feedback, report a bug, or suggest a feature", style = T.Strong, modifier = Modifier.weight(1f))
+                    Text("Send feedback, report a bug, or suggest a feature", style = T.Body.copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))
                     Icon(Glyph.CHEVRON, C.Text)
                 }
@@ -84,9 +86,9 @@ fun SettingsScreen(m: Model) {
                     val outcome = withContext(Dispatchers.IO) { Updater.checkDetailed(version) }
                     checking = false
                     when (outcome) {
-                        is Updater.CheckOutcome.Newer -> ManualUpdate.offer = outcome.info
+                        is Updater.CheckOutcome.Newer -> { result = "Version ${outcome.info.versionName} is available."; ManualUpdate.offer = outcome.info }
                         Updater.CheckOutcome.UpToDate -> result = UP_TO_DATE
-                        Updater.CheckOutcome.Unavailable -> result = "Could not check right now."
+                        Updater.CheckOutcome.Unavailable -> result = "Couldn't check right now. Try again later."
                     }
                 }
             }
@@ -108,7 +110,7 @@ fun FeedbackScreen(m: Model) {
     var text by rememberSaveable { mutableStateOf("") }
     Page("Feedback", { m.back() }) {
         Card {
-            Text("Tell us what is on your mind: a bug, an idea, or general feedback. GitHub issues are public, so leave out personal details. Opening either one below sends your message and these details to GitHub or Google. Nothing is posted until you submit there.", style = T.Caption)
+            Text("Tell us what is on your mind: a bug, an idea, or general feedback. Reports may become public issues on GitHub, so leave out personal details.", style = T.Caption)
             Spacer(Modifier.height(10.dp))
             Field(text, { text = it.take(3000) }, "Your message", lines = 4)
         }
@@ -121,7 +123,7 @@ fun FeedbackScreen(m: Model) {
         Card("Private form") {
             Text("No name needed. A reply email is optional.", style = T.Caption)
             Spacer(Modifier.height(10.dp))
-            SmallButton("Open private form", Modifier.fillMaxWidth()) { context.browse(Feedback.formUrl(text, c)) }
+            SmallButton("Open private form", Modifier.fillMaxWidth(), accent = true) { context.browse(Feedback.formUrl(text, c)) }
         }
     }
 }

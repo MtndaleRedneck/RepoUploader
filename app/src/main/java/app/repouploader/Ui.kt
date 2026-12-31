@@ -1,5 +1,8 @@
 package app.repouploader
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 
@@ -12,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.verticalScroll
@@ -91,11 +95,13 @@ fun Press(
     val tap = rememberTap()
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
+    val focused by src.collectIsFocusedAsState()
     val s by animateFloatAsState(if (pressed) 0.94f else 1f, tween(if (pressed) 90 else 120), label = "press")
     Box(
         modifier.graphicsLayer { scaleX = s; scaleY = s; alpha = if (enabled) 1f else 0.45f }
             .shadow(if (!enabled) 0.dp else if (pressed && elevation > 0.dp) 2.dp else elevation, shape)
             .clip(shape).then(fill)
+            .then(if (focused) Modifier.border(2.dp, C.Text, shape) else Modifier)
             .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier)
             .clickable(interactionSource = src, indication = null, enabled = enabled, role = Role.Button) { tap(); onClick() },
         contentAlignment = align,
@@ -115,7 +121,7 @@ fun BigButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
 
 @Composable
 fun SmallButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, accent: Boolean = false, color: Color = C.Text, onClick: () -> Unit) {
-    Press(modifier.heightIn(min = 48.dp), enabled, onClick = onClick, fill = Modifier.background(if (accent) C.AccentBrush else C.RaisedBrush)) {
+    Press(modifier.heightIn(min = 48.dp), enabled, elevation = if (accent) 6.dp else 0.dp, onClick = onClick, fill = Modifier.background(if (accent) C.AccentBrush else C.RaisedBrush)) {
         Text(text, style = T.Button.copy(color = if (accent) C.OnAccent else color), modifier = Modifier.padding(horizontal = 8.dp))
     }
 }
@@ -152,9 +158,10 @@ fun Field(
     secret: Boolean = false,
     style: TextStyle = T.Body,
 ) {
+    var focused by remember { mutableStateOf(false) }
     BasicTextField(
         value, onChange,
-        modifier = modifier.fillMaxWidth().semantics { contentDescription = hint },
+        modifier = modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.semantics { contentDescription = hint },
         singleLine = lines == 1,
         minLines = lines,
         maxLines = if (lines == 1) 1 else 8,
@@ -163,7 +170,7 @@ fun Field(
         visualTransformation = if (secret) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
         decorationBox = { inner ->
             Box(
-                Modifier.heightIn(min = 48.dp).border(1.dp, C.Track, RoundedCornerShape(13.dp)).padding(horizontal = 14.dp, vertical = 14.dp),
+                Modifier.heightIn(min = 48.dp).border(1.dp, if (focused) C.Accent else C.Track, RoundedCornerShape(13.dp)).padding(horizontal = 14.dp, vertical = 14.dp),
                 contentAlignment = if (lines == 1) Alignment.CenterStart else Alignment.TopStart,
             ) {
                 if (value.isEmpty()) Text(hint, style = style.copy(color = C.Muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -243,7 +250,7 @@ fun Page(
             trailing?.invoke()
         }
         Column(
-            Modifier.weight(1f).verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+            Modifier.weight(1f).verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = if (pinned == null) 16.dp else 0.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             content = content,
         )

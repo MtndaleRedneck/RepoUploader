@@ -112,9 +112,6 @@ class Store(context: Context, private val sealer: Sealer) {
     var vibrate: Boolean
         get() = p.getBoolean("vibrate", true)
         set(v) = p.edit().putBoolean("vibrate", v).apply()
-    var skippedVersion: String
-        get() = p.getString("skip", "")!!
-        set(v) = p.edit().putString("skip", v).apply()
 
     fun forgetAccount() {
         session = null

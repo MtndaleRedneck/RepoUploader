@@ -1,5 +1,6 @@
 package app.repouploader
 
+import androidx.compose.material3.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -89,7 +90,7 @@ fun BlockedCard(m: Model, draft: BlockedSettings, change: (BlockedSettings) -> U
                         val n = remember(draft.ruleText) { draft.importedCount }
                         Text(Model.count(n, "rule") + " imported", style = T.Caption)
                     }
-                    Press(Modifier.heightIn(min = 44.dp), onClick = { change(draft.copy(ruleText = "", fileName = "")) }) {
+                    Press(Modifier.heightIn(min = 48.dp), onClick = { change(draft.copy(ruleText = "", fileName = "")) }) {
                         Text("Remove", style = T.Button.copy(color = C.Danger), modifier = Modifier.padding(start = 12.dp))
                     }
                 }
@@ -131,7 +132,7 @@ fun SetupScreen(m: Model) {
     Page("Set up", null, pinned = { BigButton("Sign in with GitHub") { m.startSignIn() } }) {
         Card("GitHub account") { Text("Sign in once and approve RepoUploader. Then choose your repositories from a list.", style = T.Body) }
         BlockedCard(m, m.blocked) { m.saveBlocked(it) }
-        Press(Modifier.fillMaxWidth().height(40.dp), onClick = { m.open(Screen.TOKEN) }) { Text("Use a token instead", style = T.Button.copy(color = C.AccentText)) }
+        Press(Modifier.fillMaxWidth().height(48.dp), onClick = { m.open(Screen.TOKEN) }) { Text("Use a token instead", style = T.Button.copy(color = C.AccentText)) }
     }
 }
 
@@ -188,14 +189,24 @@ fun AccountScreen(m: Model) {
             }
             Spacer(Modifier.height(8.dp))
             var leaving by remember { mutableStateOf(false) }
-            if (!leaving) SmallButton("Sign out", Modifier.fillMaxWidth(), color = C.Danger, enabled = !m.busy) { leaving = true }
-            else {
-                Text("Sign out? You will have to sign in with GitHub again before you can upload.", style = T.Body.copy(color = C.Danger))
-                Spacer(Modifier.height(8.dp))
-                SmallButton("Yes, sign out", Modifier.fillMaxWidth(), color = C.Danger, enabled = !m.busy) { m.signOut() }
-                Spacer(Modifier.height(8.dp))
-                SmallButton("Stay signed in", Modifier.fillMaxWidth()) { leaving = false }
-            }
+            SmallButton("Sign out", Modifier.fillMaxWidth(), color = C.Danger, enabled = !m.busy) { leaving = true }
+            if (leaving) AlertDialog(
+                onDismissRequest = { leaving = false },
+                containerColor = C.Surface, shape = RoundedCornerShape(22.dp),
+                title = { Text("Sign out?", style = T.Heading) },
+                text = {
+                    Column {
+                        Text("You will have to sign in with GitHub again before you can upload.", style = T.Body.copy(color = C.Muted))
+                        Spacer(Modifier.height(14.dp))
+                        Press(Modifier.fillMaxWidth().heightIn(min = 48.dp), !m.busy, onClick = { leaving = false; m.signOut() }, fill = Modifier.background(C.ErrorRed)) {
+                            Text("Sign out", style = T.Button.copy(color = C.OnAccent))
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        DialogButton("Cancel") { leaving = false }
+                    }
+                },
+                confirmButton = {},
+            )
         }
         BlockedCard(m, m.blocked) { m.saveBlocked(it) }
     }

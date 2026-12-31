@@ -116,6 +116,23 @@ class CoreFlowTest {
         }
     }
 
+    @Test fun signingOutAsksFirst() {
+        val (_, intent) = launchShared("notes.md")
+        ActivityScenario.launch<MainActivity>(intent).use {
+            pickRepo()
+            instrumentation.runOnMainSync { (context.applicationContext as App).model.open(Screen.SETTINGS) }
+            see("Accent color"); shot("6-settings")
+            instrumentation.runOnMainSync { (context.applicationContext as App).model.open(Screen.FEEDBACK) }
+            see("What will be sent"); shot("7-feedback")
+            instrumentation.runOnMainSync { val m = (context.applicationContext as App).model; m.back(); m.open(Screen.ACCOUNT) }
+            see("Sign out")
+            device.findObject(By.text("Sign out")).click()
+            see("Sign out?"); shot("8-sign-out")
+            device.findObject(By.text("Cancel")).click()
+            see("Sign out")
+        }
+    }
+
     @Test fun shareAFileAndPublishIt() {
         val (fake, intent) = launchShared("release-notes.md")
         ActivityScenario.launch<MainActivity>(intent).use {

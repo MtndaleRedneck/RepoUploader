@@ -23,7 +23,7 @@ class MainActivity : ComponentActivity() {
                 BackHandler(model.stack.size > 1) { model.back() }
                 LaunchedEffect(Unit) { model.loadRepos() }
                 Root(model)
-                UpdateHost(model.store)
+                UpdateHost()
             }
         }
     }

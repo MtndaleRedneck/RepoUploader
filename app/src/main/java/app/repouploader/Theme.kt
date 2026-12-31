@@ -28,6 +28,7 @@ object C {
     val HeaderBtn = Color(0xFF232328)
     val Track = Color(0xFF4A4A52)
     val Danger = Color(0xFFFF8A8E)
+    val ErrorRed = Color(0xFFE5484D)
 
     var picked by mutableStateOf(Color(0xFF6F9C7E))
     val Accent: Color get() = picked
