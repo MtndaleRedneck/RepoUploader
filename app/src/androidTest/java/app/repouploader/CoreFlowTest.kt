@@ -122,9 +122,7 @@ class CoreFlowTest {
             pickRepo()
             instrumentation.runOnMainSync { (context.applicationContext as App).model.open(Screen.SETTINGS) }
             see("Accent color"); shot("6-settings")
-            instrumentation.runOnMainSync { (context.applicationContext as App).model.open(Screen.FEEDBACK) }
-            see("What will be sent"); shot("7-feedback")
-            instrumentation.runOnMainSync { val m = (context.applicationContext as App).model; m.back(); m.open(Screen.ACCOUNT) }
+            instrumentation.runOnMainSync { val m = (context.applicationContext as App).model; m.open(Screen.ACCOUNT) }
             see("Sign out")
             device.findObject(By.text("Sign out")).click()
             see("Sign out?"); shot("8-sign-out")

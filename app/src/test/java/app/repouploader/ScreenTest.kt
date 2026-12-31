@@ -92,7 +92,6 @@ class ScreenTest {
         val m = model(true, BlockedSettings(true, listOf("Main St", "Anytown"), "BLOCK\ta\tb\tzzzz\n", "Privacy Guard Patterns.txt"))
         m.open(Screen.SETTINGS); shoot(m, "settings")
         m.open(Screen.ACCOUNT); shoot(m, "account")
-        m.back(); m.open(Screen.FEEDBACK); shoot(m, "feedback")
     }
 
     @Test fun shareFileThenPublish() {

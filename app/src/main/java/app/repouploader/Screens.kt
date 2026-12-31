@@ -49,7 +49,6 @@ fun Root(m: Model) {
                 Screen.MAIN -> MainScreen(m)
                 Screen.ACCOUNT -> AccountScreen(m)
                 Screen.SETTINGS -> SettingsScreen(m)
-                Screen.FEEDBACK -> FeedbackScreen(m)
                 Screen.CHANGES -> ChangesScreen(m)
             }
         }

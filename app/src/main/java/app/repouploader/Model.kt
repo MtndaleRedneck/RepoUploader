@@ -30,7 +30,7 @@ class App : Application() {
     }
 }
 
-enum class Screen { SETUP, TOKEN, CODE, MAIN, ACCOUNT, SETTINGS, FEEDBACK, CHANGES }
+enum class Screen { SETUP, TOKEN, CODE, MAIN, ACCOUNT, SETTINGS, CHANGES }
 enum class Pop { NONE, REPO, FOLDER, WORKFLOW, PASTE, CONFIRM_RELEASE }
 enum class Mode(val label: String) { UPLOAD("Upload file"), RELEASE("New release"), WORKFLOW("Run workflow") }
 

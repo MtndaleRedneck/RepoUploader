@@ -14,7 +14,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,7 +69,7 @@ fun SettingsScreen(m: Model) {
             }
         }
         Card("Feedback & bugs") {
-            Press(Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = Flat, onClick = { m.open(Screen.FEEDBACK) }) {
+            Press(Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = Flat, onClick = { context.browse(ISSUES_URL) }) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Send feedback, report a bug, or suggest a feature", style = T.Body.copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))
@@ -101,29 +100,5 @@ fun SettingsScreen(m: Model) {
     }
 }
 
+private const val ISSUES_URL = "https://github.com/MtndaleRedneck/RepoUploader/issues"
 private const val UP_TO_DATE = "You're up to date."
-
-@Composable
-fun FeedbackScreen(m: Model) {
-    val context = LocalContext.current
-    val c = remember { Feedback.context(context) }
-    var text by rememberSaveable { mutableStateOf("") }
-    Page("Feedback", { m.back() }) {
-        Card {
-            Text("Tell us what is on your mind: a bug, an idea, or general feedback. Reports may become public issues on GitHub, so leave out personal details.", style = T.Caption)
-            Spacer(Modifier.height(10.dp))
-            Field(text, { text = it.take(3000) }, "Your message", lines = 4)
-        }
-        Card("What will be sent") { Text(Feedback.preview(text, c), style = T.Caption) }
-        Card("GitHub issue") {
-            Text("Public and easiest to follow up.", style = T.Caption)
-            Spacer(Modifier.height(10.dp))
-            SmallButton("Open GitHub issue", Modifier.fillMaxWidth(), accent = true) { context.browse(Feedback.githubUrl(text, c)) }
-        }
-        Card("Private form") {
-            Text("No name needed. A reply email is optional.", style = T.Caption)
-            Spacer(Modifier.height(10.dp))
-            SmallButton("Open private form", Modifier.fillMaxWidth(), accent = true) { context.browse(Feedback.formUrl(text, c)) }
-        }
-    }
-}

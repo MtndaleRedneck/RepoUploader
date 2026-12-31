@@ -18,7 +18,7 @@ The GitHub App asks to read and change code and pull requests, and to read Actio
 
 ## Privacy
 
-- The app talks to GitHub. The one other thing is the optional private feedback form: if you tap it, your browser opens a Google Form filled with your message, app version, Android version, phone model and screen details. Nothing is filed until you submit it.
+- The app talks only to GitHub. Feedback and bug reports go through the GitHub issues page, which opens in your browser.
 - Your sign-in and blocked words are stored encrypted with a key held in Android Keystore, and are left out of phone backups.
 - Commits use your GitHub no-reply address.
 - Blocked words are off by default. When on, a match in a file, file name, commit message or release text stops the publish before anything is sent. You can type words or import a list: one word per line, or tab-separated lines of level, group, name and pattern, where `ALLOW` lines excuse a match.
