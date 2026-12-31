@@ -3,7 +3,9 @@
 set -euo pipefail
 ./gradlew --no-daemon assembleRelease
 tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-"$tools/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-pass pass:android --out smoke.apk app/build/outputs/apk/release/app-release-unsigned.apk
+rm -f smoke.ks
+keytool -genkeypair -keystore smoke.ks -storepass smoke-pass -keypass smoke-pass -alias smoke -keyalg RSA -keysize 2048 -validity 2 -dname CN=smoke >/dev/null
+"$tools/apksigner" sign --ks smoke.ks --ks-pass pass:smoke-pass --out smoke.apk app/build/outputs/apk/release/app-release-unsigned.apk
 adb uninstall app.repouploader >/dev/null 2>&1 || true
 adb install smoke.apk
 adb logcat -c
