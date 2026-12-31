@@ -57,7 +57,6 @@ fun Root(m: Model) {
             Pop.FOLDER -> FolderSheet(m)
             Pop.WORKFLOW -> WorkflowSheet(m)
             Pop.PASTE -> PasteSheet(m)
-            Pop.CONFIRM_UPLOAD -> ConfirmUploadSheet(m)
             Pop.CONFIRM_RELEASE -> ConfirmReleaseSheet(m)
             Pop.NONE -> {}
         }
@@ -301,44 +300,6 @@ private fun Detail(label: String, value: String) {
     Text(label, style = T.Caption)
     Text(value, style = T.Strong)
     Spacer(Modifier.height(8.dp))
-}
-
-@Composable
-fun ConfirmUploadSheet(m: Model) {
-    val plan = m.approved ?: return
-    var trusted by remember(plan) { mutableStateOf(false) }
-    Sheet("Check before sending", { m.pop = Pop.NONE }) {
-        Text(
-            if (plan.repo.isPrivate) "These files go to GitHub as soon as you tap."
-            else "This repository is public. These files go to GitHub as soon as you tap, and anyone can see them, even before the pull request opens.",
-            style = T.Body.copy(color = if (plan.repo.isPrivate) C.Text else C.Danger),
-        )
-        Spacer(Modifier.height(10.dp))
-        Manifest("Upload", { m.publish() }, !plan.workflow || trusted, {
-            if (plan.workflow) {
-                Text(WORKFLOW_WARNING, style = T.Body.copy(color = C.Danger))
-                Press(Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = Flat, onClick = { trusted = !trusted }) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("I asked for this file", style = T.Body, modifier = Modifier.weight(1f))
-                        Spacer(Modifier.width(12.dp))
-                        Switch(trusted)
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-            }
-        }) {
-            Detail("Repository", plan.repo.fullName)
-            Detail("New branch", plan.branch.ifEmpty { "Named by the app" })
-            Detail("Pull request into", plan.repo.defaultBranch)
-            Detail("Commit message", plan.message)
-            Text(Model.count(plan.files.size, "file"), style = T.Caption)
-            plan.files.forEach {
-                Text(it.path, style = T.Strong)
-                Text((if (it.old != null) "Replaces a file, " else "New file, ") + Model.size(it.picked.size), style = T.Caption)
-                Spacer(Modifier.height(4.dp))
-            }
-        }
-    }
 }
 
 @Composable

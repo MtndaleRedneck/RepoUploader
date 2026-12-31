@@ -106,9 +106,6 @@ class ScreenTest {
         m.pop = Pop.REPO; shoot(m, "picker"); m.pop = Pop.NONE
         m.open(Screen.CHANGES); shoot(m, "changes"); m.back()
         fake.checkConclusion = "success"
-        m.reviewUpload()
-        assertEquals(Pop.CONFIRM_UPLOAD, m.pop)
-        shoot(m, "confirm-upload")
         assertTrue(fake.log.none { it.startsWith("POST") })
         m.publish()
         repeat(20) { idle() }

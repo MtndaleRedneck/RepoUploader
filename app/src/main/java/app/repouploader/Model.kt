@@ -31,7 +31,7 @@ class App : Application() {
 }
 
 enum class Screen { SETUP, TOKEN, CODE, MAIN, ACCOUNT, SETTINGS, FEEDBACK, CHANGES }
-enum class Pop { NONE, REPO, FOLDER, WORKFLOW, PASTE, CONFIRM_UPLOAD, CONFIRM_RELEASE }
+enum class Pop { NONE, REPO, FOLDER, WORKFLOW, PASTE, CONFIRM_RELEASE }
 enum class Mode(val label: String) { UPLOAD("Upload file"), RELEASE("New release"), WORKFLOW("Run workflow") }
 
 data class FilePreview(val path: String, val replaces: Boolean, val summary: String, val diff: List<DiffLine>?)
@@ -124,6 +124,7 @@ class Model(
     var branch by mutableStateOf("")
     var workflowFile by mutableStateOf(false)
         private set
+    private var folderPicked = false
     var mergeable by mutableStateOf<Uploaded?>(null)
         private set
     var merged by mutableStateOf(false)
@@ -345,6 +346,7 @@ class Model(
         repo = r
         store.lastRepo = r.fullName
         folder = store.folder(r.fullName)
+        folderPicked = false
         task = Task.Idle
         mergeable = null; merged = false
         existingRelease = null
@@ -359,6 +361,7 @@ class Model(
         val r = repo ?: return
         try { folder = Paths.folder(f) } catch (e: Stop) { note = e.message; return }
         store.setFolder(r.fullName, folder)
+        folderPicked = true
         pop = Pop.NONE
         task = Task.Idle
         refreshPreview()
@@ -415,8 +418,9 @@ class Model(
         previewJob?.cancel(); copyJob?.cancel()
         stagingDir?.deleteRecursively(); stagingDir = null
         picked.clear(); shared = false; task = Task.Idle
-        mergeable = null; merged = false; branch = ""
-        if (workflowFile) { workflowFile = false; folder = repo?.let { store.folder(it.fullName) }.orEmpty() }
+        mergeable = null; merged = false; branch = ""; folderPicked = false
+        folder = repo?.let { store.folder(it.fullName) }.orEmpty()
+        workflowFile = false
         approved = null; preview = null; previewError = null; hits = emptyList(); checked = false
         note = null
         dropReview()
@@ -458,6 +462,7 @@ class Model(
                 shared = fromShare; staging = false; promoted = true
                 aimWorkflow()
                 refreshPreview()
+                if (fromShare && mode == Mode.UPLOAD && session != null) { pop = Pop.REPO; if (repos.isEmpty()) loadRepos() }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { if (epoch == generation) { staging = false; note = if (e is Stop) e.message else "That file could not be read." } }
             finally { if (!promoted) dir.deleteRecursively() }
@@ -485,16 +490,19 @@ class Model(
         if (staging || files.isEmpty() || mode != Mode.UPLOAD) return
         val chosen = files.toList()
         val dir = folder
+        val auto = !workflowFile && !folderPicked
         val settings = blocked
         val epoch = generation
         val pub = publisher(epoch, account, settings)
         previewJob = scope.launch {
             try {
                 val (plan, shown) = withContext(io) {
-                    val prepared = pub.prepare(r, dir, chosen)
+                    val found = if (auto) pub.findFolder(r, chosen, dir) else dir
+                    val prepared = pub.prepare(r, found, chosen)
                     prepared to prepared.files.map { f -> describe(f.path, f.old, f.picked) }
                 }
                 if (epoch != generation) return@launch
+                folder = plan.folder
                 approved = plan
                 preview = shown
                 checked = settings.on
@@ -555,28 +563,28 @@ class Model(
 
     private fun current(plan: PublishPlan) = plan.repo == repo && plan.folder == folder && plan.files.map { it.picked } == files.toList()
 
-    /** Shows the full list of what would be sent. Nothing is written to GitHub yet. */
-    fun reviewUpload() {
-        val plan = approved ?: return
-        if (busy || staging || !current(plan)) return
-        task = Task.Idle
-        note = null
-        val named = try { Paths.branch(branch, plan.repo.defaultBranch) } catch (e: Stop) { note = e.message; return }
-        approved = plan.copy(branch = named)
-        pop = Pop.CONFIRM_UPLOAD
-    }
-
+    /** The one tap: branch, pull request, wait for the checks, merge. A merge only follows a passing check. */
     fun publish() {
         val plan = approved ?: return
         val account = session ?: return
-        if (!current(plan)) return
+        if (busy || staging || !current(plan)) return
+        note = null
+        val named = try { Paths.branch(branch, plan.repo.defaultBranch) } catch (e: Stop) { note = e.message; return }
         pop = Pop.NONE
         // The account is fixed at the tap: every request checks it is still the same one.
         val epoch = generation
         val pub = publisher(epoch, account, blocked)
         mergeable = null; merged = false
-        var result: Uploaded? = null
-        run({ progress -> pub.upload(plan) { s, m -> progress(s, m) }.also { result = it }.let { it.message to it.url } }, "Open pull request", { mergeable = result })
+        var waiting: Uploaded? = null
+        var done = false
+        run({ progress ->
+            val u = pub.upload(plan.copy(branch = named)) { s, m -> progress(s, m) }
+            waiting = u
+            progress(Step.MERGE, "Merging")
+            val message = try { pub.merge(u).also { done = true } + " " + u.message.removePrefix("Checks passed. ") }
+                catch (e: Stop) { "Checks passed, but it was not merged. ${e.message}" }
+            message to u.url
+        }, "Open pull request", { merged = done; mergeable = if (done) null else waiting })
     }
 
     fun merge() {

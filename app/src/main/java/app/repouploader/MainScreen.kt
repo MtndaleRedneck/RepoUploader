@@ -1,5 +1,10 @@
 package app.repouploader
 
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -31,9 +36,9 @@ fun MainScreen(m: Model) {
         pinned = {
             when (m.mode) {
                 Mode.UPLOAD -> BigButton(
-                    if (m.busy) "Working\u2026" else "Review upload",
+                    if (m.busy) "Working\u2026" else "Upload and merge",
                     enabled = ready && m.files.isNotEmpty() && m.preview != null && m.hits.isEmpty() && m.task !is Task.Done,
-                ) { m.reviewUpload() }
+                ) { m.publish() }
                 Mode.RELEASE -> BigButton(if (m.busy) "Working\u2026" else "Review release", ready && m.tag.isNotBlank()) { m.reviewRelease() }
                 Mode.WORKFLOW -> BigButton("Open on GitHub", ready && m.workflow != null) {
                     val r = m.repo; val w = m.workflow
@@ -63,7 +68,9 @@ fun MainScreen(m: Model) {
         }
         Card("Send to") {
             PickRow(Glyph.REPO, "Repository", repo?.fullName ?: "Choose a repository", enabled = !m.busy) { m.pop = Pop.REPO; if (m.repos.isEmpty()) m.loadRepos() }
-            if (m.mode == Mode.UPLOAD) {
+            var details by remember { mutableStateOf(false) }
+            if (m.mode == Mode.UPLOAD && !details) LinkRow("Change folder or branch") { details = true }
+            if (m.mode == Mode.UPLOAD && details) {
                 Spacer(Modifier.height(8.dp))
                 PickRow(Glyph.FOLDER, "Folder", if (m.folder.isEmpty()) "Top folder" else "${m.folder}/", Glyph.CHEVRON, ready) { m.pop = Pop.FOLDER }
                 Spacer(Modifier.height(8.dp))

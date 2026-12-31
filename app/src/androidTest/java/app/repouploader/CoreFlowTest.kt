@@ -103,16 +103,13 @@ class CoreFlowTest {
     @Test fun shareAFileAndPublishIt() {
         val (fake, intent) = launchShared("release-notes.md")
         ActivityScenario.launch<MainActivity>(intent).use {
+            see("Choose a repository")
+            device.findObject(By.textContains("me/demo")).click()
             see("release-notes.md")
             see("lines added")
             shot("1-preview")
-            device.findObject(By.text("Review upload")).click()
-            see("Check before sending")
-            shot("2-confirm")
-            see("Upload")
-            swipeToEndOfList()
-            device.findObject(By.text("Upload")).click()
-            see("Checks passed")
+            device.findObject(By.text("Upload and merge")).click()
+            see("Merged into main")
             shot("3-published")
         }
         assertFalse(fake.log.any { it.startsWith("PATCH") })

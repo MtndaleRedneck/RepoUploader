@@ -180,6 +180,20 @@ class Publisher(
         ).getString("sha")
     }
 
+    /** Where a file of this name already lives, so it is replaced there. Falls back to [usual]. */
+    fun findFolder(repo: Repo, files: List<Picked>, usual: String): String {
+        val name = files.singleOrNull()?.name ?: return usual
+        check(listOf("Path" to name), files)
+        gh.verifyRepo(repo)
+        val tree = gh.get("/repos/${repo.fullName}/git/trees/${treeOf(repo, headOf(repo))}?recursive=1").getJSONArray("tree")
+        val at = (0 until tree.length()).map { tree.getJSONObject(it) }.filter { it.optString("type") == "blob" }
+            .map { it.getString("path") }.filter { it.substringAfterLast('/') == name && !it.startsWith(".github/") }
+        if (Paths.join(usual, name) in at) return usual
+        if (name in at) return ""
+        if (at.size > 1) throw Stop("$name is in ${at.size} folders here. Pick the folder under Change folder or branch.")
+        return at.singleOrNull()?.substringBeforeLast('/') ?: usual
+    }
+
     /** Candidate names and bytes are checked on-device before any filename is sent. */
     fun prepare(repo: Repo, folder: String, files: List<Picked>): PublishPlan {
         if (files.isEmpty()) throw Stop("Choose a file first.")
@@ -279,7 +293,7 @@ class Publisher(
     private fun changed(repo: Repo, base: String, head: String): String = try {
         val files = gh.get("/repos/${repo.fullName}/compare/$base...$head").getJSONArray("files")
         val names = (0 until files.length()).map { files.getJSONObject(it).getString("filename") }
-        "Merging changes ${names.size} ${if (names.size == 1) "file" else "files"}: " +
+        "It changed ${names.size} ${if (names.size == 1) "file" else "files"}: " +
             names.take(8).joinToString(", ") + if (names.size > 8) " and more." else "."
     } catch (e: Exception) { "Could not list the changed files, so look at the pull request before merging." }
 
