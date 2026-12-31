@@ -52,7 +52,9 @@ object WorkflowFile {
         // An include list with a "!" line depends on order, so it is not guessed at.
         fun mayMatch(patterns: List<String>, name: String) =
             patterns.any { it.startsWith("!") } || patterns.any { glob(it)?.matches(name) != false }
-        fun surelyMatches(patterns: List<String>, name: String) = patterns.any { glob(it)?.matches(name) == true }
+        // A file is only ruled out when every line of the list is understood: one "!" can undo an earlier match.
+        fun surelyMatches(patterns: List<String>, name: String) =
+            patterns.all { glob(it) != null } && patterns.any { glob(it)!!.matches(name) }
         if (only != null && !mayMatch(only, branch)) return false
         if (skip != null && surelyMatches(skip, branch)) return false
         val wanted = names(push["paths"])

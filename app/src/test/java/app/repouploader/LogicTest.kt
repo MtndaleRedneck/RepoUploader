@@ -281,6 +281,8 @@ class LogicTest {
         assertTrue(!runs("on: {push: {branches: [other]}}"))
         assertTrue(!runs("on:\n  push:\n    paths:\n      - \"src/**\""))
         assertTrue(!runs("on:\n  push:\n    paths-ignore: ['.github/**']"))
+        assertTrue(runs("on:\n  push:\n    paths-ignore: ['**', '!.github/**']"))
+        assertTrue(runs("on:\n  push:\n    branches-ignore: ['**', '!upload-x']"))
         assertTrue(!runs("on:\n  push:\n    branches: [main]"))
         assertTrue(!runs("on:\n  push:\n    tags: ['v*']"))
         assertTrue(!runs("on:\n  pull_request:\n    branches: [upload-x]"))
