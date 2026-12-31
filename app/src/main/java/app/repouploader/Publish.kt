@@ -283,7 +283,9 @@ class Publisher(
         val out = mutableSetOf<String>()
         val classic = gh.get("$r/branches/$branch").optJSONObject("protection")?.optJSONObject("required_status_checks")?.optJSONArray("contexts")
         if (classic != null) for (i in 0 until classic.length()) out += classic.getString(i)
-        val rules = gh.getArray("$r/rules/branches/$branch?per_page=100")
+        // A private repository on the free plan has no rulesets: GitHub refuses the question, so there are none to meet.
+        val rules = try { gh.getArray("$r/rules/branches/$branch?per_page=100") }
+            catch (e: ApiError) { if (e.planLimit && repo.isPrivate) JSONArray() else throw e }
         for (i in 0 until rules.length()) {
             val rule = rules.getJSONObject(i)
             if (rule.getString("type") != "required_status_checks") continue

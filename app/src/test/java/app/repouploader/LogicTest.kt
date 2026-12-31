@@ -174,6 +174,20 @@ class LogicTest {
         assertEquals(1, f.log.count { it == "POST /repos/me/demo/releases/9/assets" })
     }
 
+    @Test fun aPrivateRepositoryWithoutRulesetsStillUploads() {
+        val f = FakeGitHub().apply { repoPrivate = true; rulesDenied = "Upgrade to GitHub Pro or make this repository public to enable this feature." }
+        val pub = publisher(f)
+        val plan = pub.prepare(repo.copy(isPrivate = true), "", listOf(file("a.md", "x")))
+        assertEquals("https://github.com/me/demo/pull/4", pub.upload(plan) { _, _ -> }.second)
+    }
+
+    @Test fun anyOtherRefusalToListRulesStops() {
+        val f = FakeGitHub().apply { repoPrivate = true; rulesDenied = "Resource not accessible by integration" }
+        val pub = publisher(f)
+        val plan = pub.prepare(repo.copy(isPrivate = true), "", listOf(file("a.md", "x")))
+        assertThrows(Stop::class.java) { pub.upload(plan) { _, _ -> } }
+    }
+
     @Test fun releaseNamesWithSpacesAreRefusedBeforeSending() {
         val f = FakeGitHub()
         assertThrows(Stop::class.java) { publisher(f).prepareRelease(repo, "v1", "", "n", listOf(file("my app.apk", "x"))) }

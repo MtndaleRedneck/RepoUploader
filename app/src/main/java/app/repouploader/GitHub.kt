@@ -6,7 +6,7 @@ import java.io.File
 import java.net.URLEncoder
 
 /** Never display untrusted response bodies, which can contain submitted text. */
-class ApiError(val code: Int) : Exception("GitHub answered with error $code.")
+class ApiError(val code: Int, val planLimit: Boolean = false) : Exception("GitHub answered with error $code.")
 
 data class Repo(val fullName: String, val defaultBranch: String, val isPrivate: Boolean, val pushedAt: String, val id: Long) {
     val name: String get() = fullName.substringAfter('/')
@@ -35,7 +35,7 @@ class GitHub(private val transport: Transport, private val token: () -> String) 
         return r.body
     }
 
-    private fun error(r: Res) = ApiError(r.code)
+    private fun error(r: Res) = ApiError(r.code, r.code == 403 && "Upgrade to GitHub Pro" in r.body)
 
     fun verifyRepo(repo: Repo) {
         val o = get("/repos/${repo.fullName}")

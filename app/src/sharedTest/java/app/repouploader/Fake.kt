@@ -21,6 +21,7 @@ class FakeGitHub : Transport {
     var renameAssets = false
     var publishedAfter = -1
     var failAssetList = false
+    var rulesDenied = ""
     var failUpload = false
     var failPr = false
     var repoPrivate = false
@@ -54,7 +55,7 @@ class FakeGitHub : Transport {
             path == "/user/installations/1/repositories" -> ok(obj("repositories" to JSONArray().put(repo)))
             path == r -> ok(repo)
             path == "$r/branches/main" -> ok(obj("protection" to obj("required_status_checks" to obj("contexts" to JSONArray().apply { requiredCheck?.let { put(it) } }))))
-            path == "$r/rules/branches/main" -> ok(JSONArray())
+            path == "$r/rules/branches/main" -> if (rulesDenied.isEmpty()) ok(JSONArray()) else Res(403, obj("message" to rulesDenied).toString())
             path == "$r/git/ref/heads/main" -> ok(obj("object" to obj("sha" to base)))
             path == "$r/git/blobs" -> {
                 val content = Base64.getDecoder().decode(JSONObject(req.file!!.readText()).getString("content"))
