@@ -45,7 +45,8 @@ jobs:
           KS="$RUNNER_TEMP/release.keystore"; PW="$RUNNER_TEMP/release.pass"
           trap 'rm -f "$KS" "$PW"' EXIT
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS"
-          printf '%s' "$KEYSTORE_PASSWORD" > "$PW"
+          # apksigner reads one line per password, even from the same file.
+          printf '%s\n%s\n' "$KEYSTORE_PASSWORD" "$KEYSTORE_PASSWORD" > "$PW"
           V=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
           TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$TOOLS/apksigner" sign --ks "$KS" --ks-key-alias repouploader --ks-pass "file:$PW" --key-pass "file:$PW" --out "RepoUploader-Android-$V.apk" app/build/outputs/apk/release/app-release-unsigned.apk
