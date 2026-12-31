@@ -2,6 +2,14 @@
 
 # Details
 
+## Screens
+
+Rendered by the automated screen tests with demo data.
+
+| | | | |
+|---|---|---|---|
+| ![The changes before uploading](screenshots/changes.png) | ![A workflow file with its warning](screenshots/workflow-file.png) | ![Choosing a repository](screenshots/picker.png) | ![Settings screen](screenshots/settings.png) |
+
 ## Signing in
 
 - **Sign in with GitHub.** The app shows a short code. You enter it on GitHub and approve the RepoUploader GitHub App, choosing all repositories or only the ones you pick.

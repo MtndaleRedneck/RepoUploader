@@ -69,7 +69,14 @@ class CoreFlowTest {
     /** A shared file opens the repository list, the one thing to choose. */
     private fun pickRepo() {
         see("Search your repositories")
-        val row = device.wait(Until.findObject(By.text("demo")), 30_000)
+        var row = device.wait(Until.findObject(By.text("demo")), 5_000)
+        var tries = 0
+        while (row == null && tries++ < 5) {
+            // A slow emulator can put its own "isn't responding" box over the list.
+            device.findObject(By.text("Wait"))?.click()
+            row = device.wait(Until.findObject(By.text("demo")), 5_000)
+        }
+        if (row == null) shot("failed-no-row")
         assertNotNull("No repository row", row)
         row.click()
         device.wait(Until.gone(By.textContains("Search your repositories")), 10_000)

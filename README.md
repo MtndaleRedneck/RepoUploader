@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/icon.png" width="96" alt="RepoUploader icon"></p>
+<p align="center"><img src="docs/readme-icon.png" width="96" alt="RepoUploader icon"></p>
 
 # RepoUploader
 
@@ -16,6 +16,6 @@ It can also prepare draft releases with files attached, which you publish on Git
 
 ## Install
 
-Download the APK from the [latest release](https://github.com/MtndaleRedneck/RepoUploader/releases/latest), open it on your phone and allow the install.
+Download the APK from the [latest release](https://github.com/MtndaleRedneck/RepoUploader/releases/latest), open it on your phone and allow the install. Then tap **Sign in with GitHub** and approve the app.
 
 More detail is in [docs/details.md](docs/details.md).
