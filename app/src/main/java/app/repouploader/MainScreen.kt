@@ -31,7 +31,7 @@ fun MainScreen(m: Model) {
     val repo = m.repo
     val ready = repo != null && !m.busy && !m.staging
     Page(
-        "RepoUploader", null,
+        "RepoUpload", null,
         trailing = { HeaderTile(Glyph.GEAR, "Settings") { m.open(Screen.SETTINGS) } },
         pinned = {
             when (m.mode) {
