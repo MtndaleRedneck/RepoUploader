@@ -244,6 +244,26 @@ class LogicTest {
         assertThrows(Stop::class.java) { Paths.branch("main", "main") }
     }
 
+    @Test fun aPushIsExpectedUnlessTheFileRulesItOut() {
+        val own = listOf(".github/workflows/p.yml")
+        fun runs(on: String) = WorkflowFile.runsOnPush("$on\njobs:\n  a:\n", "upload-x", own)
+        assertTrue(runs("on: push"))
+        assertTrue(runs("on: [workflow_dispatch, push]"))
+        assertTrue(runs("on:\n- push"))
+        assertTrue(runs("on:\n  push:\n  workflow_dispatch:"))
+        assertTrue(runs("on:\n  push:\n    paths:\n      - '.github/**'"))
+        assertTrue(runs("on:\n  push:\n    paths-ignore: ['docs/**']"))
+        assertTrue(runs("on:\n  push:\n    branches: ['upload-*']"))
+        assertTrue(runs("on:\n  push:\n    branches: *names"))
+        assertTrue(runs("on: {push: {branches: [other]}}"))
+        assertTrue(!runs("on:\n  push:\n    paths:\n      - \"src/**\""))
+        assertTrue(!runs("on:\n  push:\n    paths-ignore: ['.github/**']"))
+        assertTrue(!runs("on:\n  push:\n    branches: [main]"))
+        assertTrue(!runs("on:\n  push:\n    tags: ['v*']"))
+        assertTrue(!runs("on:\n  pull_request:\n    branches: [upload-x]"))
+        assertTrue(!runs("on: workflow_dispatch"))
+    }
+
     @Test fun patternListImportsWithAllowLines() {
         val p = Blocked.parse("# c\nBLOCK\tx\tPhone\t\\b\\d{3}-\\d{4}\\b\nALLOW\tx\tDemo\t555-\\d{4}\nREVIEW\tx\tNamed\t(?P<n>zed)\nBLOCK\tx\tBroken\t(\nplain words\n")
         assertEquals(3, p.rules.size)

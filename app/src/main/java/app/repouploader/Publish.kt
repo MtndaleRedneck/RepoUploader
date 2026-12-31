@@ -305,7 +305,8 @@ class Publisher(
         val repo = plan.repo
         val r = "/repos/${repo.fullName}"
         val actions = "https://github.com/${repo.fullName}/actions"
-        val expected = plan.files.any { it.path.startsWith(WorkflowFile.FOLDER + "/", true) && WorkflowFile.runsOnPush(it.picked.file.readText(), branch) }
+        val paths = plan.files.map { it.path }
+        val expected = plan.files.any { it.path.startsWith(WorkflowFile.FOLDER + "/", true) && WorkflowFile.runsOnPush(it.picked.file.readText(), branch, paths) }
         val started = now()
         var settled = 0
         while (now() - started < CHECK_LIMIT) {
