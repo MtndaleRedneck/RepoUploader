@@ -59,7 +59,7 @@ fun MainScreen(m: Model) {
                             when { first == null -> "No file yet"; more > 0 -> "${first.name} and $more more"; else -> first.name },
                             style = T.Heading, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
-                        Text(if (first == null) "Share one to RepoUploader, or choose it" else Model.size(m.files.sumOf { it.size }) + if (m.shared) " \u00b7 shared to RepoUploader" else "", style = T.Caption)
+                        Text(if (first == null) "Share one to RepoUpload, or choose it" else Model.size(m.files.sumOf { it.size }) + if (m.shared) " \u00b7 shared to RepoUpload" else "", style = T.Caption)
                     }
                     Spacer(Modifier.width(8.dp))
                     Text(if (m.files.isEmpty()) "Choose" else "Change", style = T.Button.copy(color = C.AccentText))

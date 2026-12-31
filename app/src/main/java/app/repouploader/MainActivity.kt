@@ -44,7 +44,7 @@ class MainActivity : ComponentActivity() {
                 (if (Build.VERSION.SDK_INT >= 33) i.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java) else i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)).orEmpty()
             else -> return
         }
-        if (uris.isEmpty()) { model.note = "Only files can be shared to RepoUploader."; return }
+        if (uris.isEmpty()) { model.note = "Only files can be shared to RepoUpload."; return }
         while (model.stack.size > 1) model.back()
         model.take(uris, fromShare = true)
     }

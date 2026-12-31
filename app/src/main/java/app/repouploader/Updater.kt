@@ -198,7 +198,7 @@ object Updater {
         val cur = signers(installed)
         val next = signers(arch)
         val history = if (modern) arch.signingInfo?.signingCertificateHistory?.map { it.toByteArray().toList() }?.toSet().orEmpty() else emptySet()
-        if (!signersAcceptable(cur, next, history)) throw Failure("The file is not signed by the same key as your installed RepoUploader, so it was not installed.")
+        if (!signersAcceptable(cur, next, history)) throw Failure("The file is not signed by the same key as your installed RepoUpload, so it was not installed.")
         @Suppress("DEPRECATION")
         fun code(p: android.content.pm.PackageInfo): Long = if (modern) p.longVersionCode else p.versionCode.toLong()
         if (code(arch) <= code(installed)) throw Failure("The downloaded file is not newer than this version.")

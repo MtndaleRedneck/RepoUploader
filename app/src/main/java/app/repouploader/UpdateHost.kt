@@ -69,7 +69,7 @@ fun UpdateHost(store: Store) {
                 updateUi = null
                 if (context.packageManager.canRequestPackageInstalls()) launchInstaller(f)
                 else {
-                    updateUi = UpdateUi.Failed("Allow RepoUploader to install updates, then check for updates again in Settings.")
+                    updateUi = UpdateUi.Failed("Allow RepoUpload to install updates, then check for updates again in Settings.")
                     context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
                 }
             } catch (e: Updater.Failure) {
@@ -101,7 +101,7 @@ fun UpdateHost(store: Store) {
             is UpdateUi.Offer -> AlertDialog(
                 onDismissRequest = { updateUi = null },
                 containerColor = C.Surface, shape = dialogShape,
-                title = { Text("RepoUploader ${u.info.versionName} is available", style = T.Heading) },
+                title = { Text("RepoUpload ${u.info.versionName} is available", style = T.Heading) },
                 text = {
                     Column {
                         Text("You have $current.", style = T.Caption.copy(color = C.Muted))
