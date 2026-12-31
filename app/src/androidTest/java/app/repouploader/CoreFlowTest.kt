@@ -31,7 +31,13 @@ class CoreFlowTest {
 
     /** A cold emulator can take well over 20 seconds to show its first screen. */
     private fun see(text: String) {
-        val found = device.wait(Until.findObject(By.textContains(text)), 60_000)
+        var found = device.wait(Until.findObject(By.textContains(text)), 5_000)
+        var tries = 0
+        while (found == null && tries++ < 11) {
+            // A slow emulator can put its own "isn't responding" box over the app.
+            device.findObject(By.text("Wait"))?.click()
+            found = device.wait(Until.findObject(By.textContains(text)), 5_000)
+        }
         if (found == null) shot("failed")
         assertNotNull("Not on screen: $text", found)
     }
