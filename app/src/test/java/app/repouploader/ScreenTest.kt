@@ -130,6 +130,14 @@ class ScreenTest {
         assertTrue(fake.log.none { it.startsWith("POST") })
     }
 
+    @Test fun aDroppedConnectionDoesNotLoseTheSignIn() {
+        fake.userDrops = 2
+        val m = model(false)
+        m.useToken("t")
+        repeat(4) { idle() }
+        assertEquals(m.signInError, Screen.MAIN, m.screen)
+    }
+
     @Test fun aRepositoryRefreshKeepsTheWorkflowTarget() {
         val m = model(true)
         share(m, "publish-x.yml", "name: Publish\non:\n  push:\n    branches: [upload-x]\njobs:\n  a:\n    runs-on: ubuntu-latest\n")

@@ -266,7 +266,11 @@ class Model(
     }
 
     private suspend fun finishSignIn(t: Tokens, viaApp: Boolean) {
-        val u = withContext(io) { GitHub(transport) { t.access }.user() }
+        // The code is already used up here, so one dropped connection must not throw the sign-in away.
+        var tries = 0
+        var u: org.json.JSONObject? = null
+        while (u == null) u = try { withContext(io) { GitHub(transport) { t.access }.user() } }
+            catch (e: IOException) { if (++tries >= 5) throw e; delay(tries * 1000L); null }
         val s = Session(t.access, t.refresh, t.expiresAt, u.getString("login"), u.getLong("id"), viaApp)
         val previous = session
         if (previous != null && previous.userId != s.userId) {

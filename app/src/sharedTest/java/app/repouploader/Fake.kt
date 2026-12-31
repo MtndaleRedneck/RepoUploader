@@ -27,6 +27,7 @@ class FakeGitHub : Transport {
     var repoPrivate = false
     var defaultBranch = "main"
     var onTokenRefresh: () -> Unit = {}
+    var userDrops = 0
     private val assets = JSONArray()
     var existing: String? = null
     private var commits = 0
@@ -36,6 +37,7 @@ class FakeGitHub : Transport {
         val key = "${req.method} $path"
         log += key
         req.body?.let { bodies[key] = it }
+        if (path == "/user" && userDrops > 0) { userDrops--; throw java.io.IOException("dropped") }
         fun ok(o: Any) = Res(200, o.toString())
         fun obj(vararg p: Pair<String, Any>) = JSONObject().apply { p.forEach { put(it.first, it.second) } }
         val r = "/repos/me/demo"
