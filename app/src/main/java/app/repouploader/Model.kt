@@ -672,7 +672,8 @@ class Model(
             // Only uploads that left something on GitHub are listed, and never the words that stopped one.
             val url = written
             if (url != null && rulesAtTap == rulesRevision) record(names, plan.repo, url,
-                if (failure is ChecksFailed) End.FAILED else if ("/pull/" in url) End.OPEN else End.UNKNOWN)
+                // A lost connection leaves the result unknown, even when a pull request exists.
+                if (failure is ChecksFailed) End.FAILED else if ("/pull/" in url && failure !is IOException) End.OPEN else End.UNKNOWN)
         })
     }
 
@@ -716,7 +717,7 @@ class Model(
         scope.launch {
             val said = try { withContext(io) { pub.deleteBranch(u) }; "Branch ${u.branch} is deleted." }
                 catch (e: CancellationException) { throw e }
-                catch (e: Exception) { message(e) }
+                catch (e: Exception) { if (id == followId) leftover = u; message(e) }   // offered again, to retry
             if (id == followId) leftoverNote = said
         }
     }

@@ -1,3 +1,9 @@
+## RepoUploader 1.3.2
+
+### Fixed
+- If deleting the upload branch fails, you can try again.
+- A recent upload cut off by a lost connection now says Unfinished instead of Left open.
+
 ## RepoUploader 1.3.1
 
 ### Fixed
