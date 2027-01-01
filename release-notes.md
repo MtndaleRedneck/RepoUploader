@@ -1,16 +1,15 @@
-## RepoUploader 1.1
+## RepoUploader 1.2
 
-Uploading now takes one tap: share a file, pick the repository, done. Workflow files need the new Workflows permission approved on GitHub.
+Simpler uploading: share or open a file, pick the repository, tap Upload. Releases and running workflows were removed from the app.
 
 ### Added
-- Workflow file uploads, with a warning first.
-- Upload and merge: one tap, once the checks pass.
-- A confirmation before signing out.
+- Uploads finish in the background, with a notification.
+- Open a file directly with the app.
+- Pin repositories to the top of the list.
+- A progress bar while uploading.
+- A look inside the file before it goes, with what changed since the previous version.
+- Your last three uploads on the main screen.
 
 ### Improved
-- A new icon.
-- Feedback now opens the GitHub issues page.
-- Folder and branch are filled in for you.
-- The app shows as RepoUpload on your home screen.
-- The icon inside the app takes your phone's icon shape.
-- Small design fixes across screens.
+- Private and public repositories are marked with a lock or globe and in words.
+- A simpler main screen.

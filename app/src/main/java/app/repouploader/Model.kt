@@ -27,14 +27,14 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         model = Model(this, Store(this, KeystoreSealer()), OkTransport())
+        model.onTask = { before, now -> UploadService.update(this, before, now) }
     }
 }
 
 enum class Screen { SETUP, TOKEN, CODE, MAIN, ACCOUNT, SETTINGS, CHANGES }
-enum class Pop { NONE, REPO, FOLDER, WORKFLOW, PASTE, CONFIRM_RELEASE }
-enum class Mode(val label: String) { UPLOAD("Upload file"), RELEASE("New release"), WORKFLOW("Run workflow") }
+enum class Pop { NONE, REPO, FOLDER, PASTE }
 
-data class FilePreview(val path: String, val replaces: Boolean, val summary: String, val diff: List<DiffLine>?)
+data class FilePreview(val path: String, val replaces: Boolean, val summary: String, val diff: List<DiffLine>?, val same: Boolean = false, val previous: String? = null)
 
 sealed interface Task {
     object Idle : Task
@@ -88,13 +88,22 @@ class Model(
         private set
     var repo by mutableStateOf(repos.firstOrNull { it.fullName == store.lastRepo })
         private set
+    var pins by mutableStateOf(store.pins)
+        private set
+    fun togglePin(r: Repo) {
+        pins = if (r.fullName in pins) pins - r.fullName else pins + r.fullName
+        store.pins = pins
+    }
+    var recent by mutableStateOf(store.recent)
+        private set
+    /** Where the last upload landed, shown once it has merged. */
+    var receipt by mutableStateOf("")
+        private set
     var reposBusy by mutableStateOf(false)
         private set
-    var folder by mutableStateOf(repo?.let { store.folder(it.fullName) }.orEmpty())
+    var folder by mutableStateOf("")
         private set
     var folders by mutableStateOf<List<String>?>(null)
-        private set
-    var mode by mutableStateOf(Mode.UPLOAD)
         private set
     private val picked = mutableStateListOf<Picked>()
     val files: List<Picked> get() = picked
@@ -102,8 +111,6 @@ class Model(
     var staging by mutableStateOf(false)
         private set
     var approved by mutableStateOf<PublishPlan?>(null)
-        private set
-    var releasePlan by mutableStateOf<ReleasePlan?>(null)
         private set
     private var runId = 0L
     /** True when the current files arrived through Share. */
@@ -118,11 +125,18 @@ class Model(
         private set
     var checked by mutableStateOf(false)
         private set
-    var task by mutableStateOf<Task>(Task.Idle)
-        private set
+    private var current by mutableStateOf<Task>(Task.Idle)
+    /** Told about every change, so work can be kept running and reported outside the app. */
+    var onTask: ((Task, Task) -> Unit)? = null
+    var task: Task
+        get() = current
+        private set(value) { val before = current; current = value; onTask?.invoke(before, value) }
     /** New branch name. Blank means the app makes one. */
     var branch by mutableStateOf("")
     var workflowFile by mutableStateOf(false)
+        private set
+    /** The last upload stopped only because its branch name is in use. */
+    var branchTaken by mutableStateOf(false)
         private set
     private var folderPicked = false
     var mergeable by mutableStateOf<Uploaded?>(null)
@@ -130,19 +144,6 @@ class Model(
     var merged by mutableStateOf(false)
         private set
     var note by mutableStateOf<String?>(null)
-
-    var tag by mutableStateOf("")
-    var title by mutableStateOf("")
-    var notes by mutableStateOf("")
-    var existingRelease by mutableStateOf<String?>(null)
-        private set
-
-    var workflows by mutableStateOf<List<Workflow>?>(null)
-        private set
-    var workflow by mutableStateOf<Workflow?>(null)
-        private set
-    var workflowError by mutableStateOf<String?>(null)
-        private set
 
     var code by mutableStateOf<DeviceCode?>(null)
         private set
@@ -154,11 +155,16 @@ class Model(
     private var signInJob: Job? = null
     private var previewJob: Job? = null
     private var copyJob: Job? = null
-    private var workflowJob: Job? = null
     private var reposJob: Job? = null
     private var browseJob: Job? = null
 
     val busy: Boolean get() = task is Task.Running
+    /** When the running upload started, and how long the last one to this repository took (0 if none). */
+    var startedAt = 0L
+        private set
+    var expected = 0L
+        private set
+    fun elapsed(): Long = now() - startedAt
 
     init {
         Feel.vibrate = store.vibrate
@@ -182,14 +188,8 @@ class Model(
     fun setVibrate(v: Boolean) { Feel.vibrate = v; store.vibrate = v }
     fun saveBlocked(b: BlockedSettings) {
         if (busy) return
-        if (b != blocked) { rulesRevision++; browseJob?.cancel(); folders = null; dropReview() }
+        if (b != blocked) { rulesRevision++; browseJob?.cancel(); folders = null }
         blocked = b; store.blocked = b; refreshPreview()
-    }
-
-    /** Forgets a release review and closes either review sheet. */
-    private fun dropReview() {
-        releasePlan = null
-        if (pop == Pop.CONFIRM_RELEASE) pop = Pop.NONE
     }
 
     /** Reads an imported or pasted list. Returns a message for the user. */
@@ -275,7 +275,7 @@ class Model(
         val previous = session
         if (previous != null && previous.userId != s.userId) {
             clearDraft()
-            repos = emptyList(); repo = null; folder = ""
+            repos = emptyList(); repo = null; folder = ""; pins = emptySet(); recent = emptyList()
             store.forgetAccount()
         }
         synchronized(accountLock) { generation++; store.session = s }
@@ -304,13 +304,11 @@ class Model(
     }
 
     private fun clearDraft() {
-        previewJob?.cancel(); copyJob?.cancel(); workflowJob?.cancel(); reposJob?.cancel(); browseJob?.cancel()
+        previewJob?.cancel(); copyJob?.cancel(); reposJob?.cancel(); browseJob?.cancel()
         listed.clear()
         stagingDir?.deleteRecursively(); stagingDir = null; picked.clear(); shared = false; staging = false
-        approved = null; releasePlan = null; preview = null; previewError = null; hits = emptyList(); checked = false
-        tag = ""; title = ""; notes = ""; existingRelease = null
-        mode = Mode.UPLOAD; folders = null; reposBusy = false; task = Task.Idle
-        workflows = null; workflow = null; workflowError = null; note = null
+        approved = null; preview = null; previewError = null; hits = emptyList(); checked = false
+        folders = null; reposBusy = false; task = Task.Idle; note = null
     }
 
     fun signOut() {
@@ -319,7 +317,7 @@ class Model(
         synchronized(accountLock) { generation++; store.forgetAccount() }
         session = null
         clearDraft()
-        repos = emptyList(); repo = null; folder = ""
+        repos = emptyList(); repo = null; folder = ""; pins = emptySet(); recent = emptyList()
         reset(Screen.SETUP)
     }
 
@@ -339,7 +337,7 @@ class Model(
                 if (keep == null && repo != null) store.lastRepo = ""
                 // A new push time alone is not a change: the reviewed folder, preview and pull request stay.
                 if (keep?.copy(pushedAt = "") != repo?.copy(pushedAt = "")) {
-                    repo = keep; folder = keep?.let { store.folder(it.fullName) }.orEmpty()
+                    repo = keep; folder = ""
                     aimWorkflow()
                     refreshPreview()
                 }
@@ -354,22 +352,18 @@ class Model(
         if (busy || r.copy(pushedAt = "") == repo?.copy(pushedAt = "")) return
         repo = r
         store.lastRepo = r.fullName
-        folder = store.folder(r.fullName)
+        folder = ""
         folderPicked = false
         task = Task.Idle
         mergeable = null; merged = false
-        existingRelease = null
-        workflows = null; workflow = null; workflowError = null
         aimWorkflow()
         refreshPreview()
-        if (mode == Mode.WORKFLOW) loadWorkflows()
     }
 
     fun setTargetFolder(f: String) {
         if (busy) return
-        val r = repo ?: return
+        if (repo == null) return
         try { folder = Paths.folder(f) } catch (e: Stop) { note = e.message; return }
-        store.setFolder(r.fullName, folder)
         folderPicked = true
         pop = Pop.NONE
         task = Task.Idle
@@ -403,14 +397,6 @@ class Model(
         }
     }
 
-    fun setTab(m: Mode) {
-        if (busy) return
-        mode = m
-        task = Task.Idle
-        refreshPreview()
-        if (m == Mode.WORKFLOW && workflows == null) loadWorkflows()
-    }
-
     // --- files
 
     private fun displayName(uri: Uri): String {
@@ -428,15 +414,13 @@ class Model(
         stagingDir?.deleteRecursively(); stagingDir = null
         picked.clear(); shared = false; task = Task.Idle
         mergeable = null; merged = false; branch = ""; folderPicked = false
-        folder = repo?.let { store.folder(it.fullName) }.orEmpty()
+        folder = ""
         workflowFile = false
         approved = null; preview = null; previewError = null; hits = emptyList(); checked = false
         note = null
-        dropReview()
         if (uris.size > 20) { staging = false; note = "Choose at most 20 files at once."; return }
         val root = File(context.noBackupFilesDir, "staged")
         val dir = File(root, java.util.UUID.randomUUID().toString())
-        val perFile = if (fromShare || mode == Mode.RELEASE) 180L * 1024 * 1024 else MAX_COMMIT_FILE
         staging = true
         val epoch = generation
         copyJob = scope.launch {
@@ -458,7 +442,7 @@ class Model(
                                 val n = input.read(buf)
                                 if (n < 0) break
                                 len += n; total += n
-                                if (len > perFile || total > 360L * 1024 * 1024) throw Stop("This selection is too large. Choose smaller files or fewer at once.")
+                                if (len > MAX_COMMIT_FILE || total > 360L * 1024 * 1024) throw Stop("Too big to upload. The limit is 40 MB a file.")
                                 output.write(buf, 0, n)
                             }
                         } }
@@ -471,7 +455,7 @@ class Model(
                 shared = fromShare; staging = false; promoted = true
                 aimWorkflow()
                 refreshPreview()
-                if (fromShare && mode == Mode.UPLOAD && session != null) { pop = Pop.REPO; if (repos.isEmpty()) loadRepos() }
+                if (fromShare && session != null) { pop = Pop.REPO; if (repos.isEmpty()) loadRepos() }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { if (epoch == generation) { staging = false; note = if (e is Stop) e.message else "That file could not be read." } }
             finally { if (!promoted) dir.deleteRecursively() }
@@ -492,11 +476,13 @@ class Model(
 
     fun refreshPreview() {
         previewJob?.cancel()
+        // A fresh plan is always shown before it can be uploaded. A pull request still waiting to be merged stays.
+        if (task is Task.Failed && mergeable == null) task = Task.Idle
+        branchTaken = false
         approved = null; preview = null; previewError = null; hits = emptyList(); checked = false
-        dropReview()
         val r = repo ?: return
         val account = session ?: return
-        if (staging || files.isEmpty() || mode != Mode.UPLOAD) return
+        if (staging || files.isEmpty()) return
         val chosen = files.toList()
         val dir = folder
         val auto = !workflowFile && !folderPicked
@@ -508,7 +494,7 @@ class Model(
                 val (plan, shown) = withContext(io) {
                     val found = if (auto) pub.findFolder(r, chosen, dir) else dir
                     val prepared = pub.prepare(r, found, chosen)
-                    prepared to prepared.files.map { f -> describe(f.path, f.old, f.picked) }
+                    prepared to prepared.files.map { f -> describe(f.path, f.old, f.picked, f.prior) }
                 }
                 if (epoch != generation) return@launch
                 folder = plan.folder
@@ -521,18 +507,24 @@ class Model(
         }
     }
 
-    private fun describe(path: String, old: Existing?, f: Picked): FilePreview {
+    private fun describe(path: String, old: Existing?, f: Picked, prior: Prior?): FilePreview {
         val text = if (f.size <= 1024 * 1024) f.file.readBytes().let { if (Blocked.isBinary(it)) null else String(it) } else null
-        if (old != null && old.sha == blobSha(f.file)) return FilePreview(path, true, "Already identical in the repository", null)
+        if (old != null && old.sha == blobSha(f.file)) return FilePreview(path, true, "Already identical in the repository", null, same = true)
+        fun changes(d: List<DiffLine>) = count(d.count { it.tag == '+' }, "line") + " added, " + d.count { it.tag == '-' } + " removed" +
+            if (d.any { it.tag == '@' && it.text.endsWith(", changed") }) ", packed data changed" else ""
+        if (old == null && prior != null && text != null) {
+            val since = Diff.diff(prior.text, text)?.let(Diff::readable)
+            if (since != null) return FilePreview(path, false, "Compared with ${prior.name}: " + changes(since), since, previous = prior.name)
+        }
         val diff = when {
             text == null -> null
             old == null -> Diff.diff("", text)
             old.text != null -> Diff.diff(old.text, text)
             else -> null
-        }
+        }?.let(Diff::readable)
         val summary = when {
-            diff != null && old != null -> count(diff.count { it.tag == '+' }, "line") + " added, " + diff.count { it.tag == '-' } + " removed"
-            diff != null -> "New file, " + count(diff.size, "line")
+            diff != null && old != null -> changes(diff)
+            diff != null -> "New file, " + count(text!!.let(Diff::lines).size, "line")
             old != null -> "${size(old.size)} now, ${size(f.size)} new"
             else -> "New file, ${size(f.size)}"
         }
@@ -547,8 +539,7 @@ class Model(
             approved = null; preview = null; previewError = "This preview is out of date."
             Task.Failed(e.message!!, e.url)
         }
-        is ReleaseExists -> { existingRelease = e.tag; Task.Failed(e.message!!, null) }
-        is Stop -> Task.Failed(e.message!!, e.url)
+        is Stop -> { branchTaken = e is BranchTaken; Task.Failed(e.message!!, e.url) }
         else -> Task.Failed(message(e), null)
     }
 
@@ -557,7 +548,9 @@ class Model(
         val id = ++runId
         val epoch = generation
         note = null
-        existingRelease = null
+        branchTaken = false
+        startedAt = now()
+        expected = repo?.let { store.duration(it.fullName) } ?: 0L
         task = Task.Running(null, "Starting")
         scope.launch {
             val result = try {
@@ -586,6 +579,7 @@ class Model(
         mergeable = null; merged = false
         var waiting: Uploaded? = null
         var done = false
+        val began = now()
         run({ progress ->
             val u = pub.upload(plan.copy(branch = named)) { s, m -> progress(s, m) }
             waiting = u
@@ -593,7 +587,14 @@ class Model(
             val message = try { pub.merge(u).also { done = true } + " " + u.message.removePrefix("Checks passed. ") }
                 catch (e: Stop) { "Checks passed, but it was not merged. ${e.message}" }
             message to u.url
-        }, "Open pull request", { merged = done; mergeable = if (done) null else waiting })
+        }, "Open pull request", {
+            merged = done; mergeable = if (done) null else waiting
+            if (done) {
+                val took = now() - began
+                store.setDuration(plan.repo.fullName, took)
+                landed(plan.repo, waiting!!.url, ", in ${(took + 999) / 1000} sec")
+            }
+        })
     }
 
     fun merge() {
@@ -601,60 +602,17 @@ class Model(
         val account = session ?: return
         if (u.repo != repo) return
         val pub = publisher(generation, account, blocked)
-        run({ progress -> progress(Step.MERGE, "Merging"); pub.merge(u) to u.url }, "Open pull request", { mergeable = null; merged = true })
+        run({ progress -> progress(Step.MERGE, "Merging"); pub.merge(u) to u.url }, "Open pull request", { mergeable = null; merged = true; landed(u.repo, u.url, "") })
     }
 
-    /** Checks the release and fixes its commit, then shows it for approval. Nothing is written yet. */
-    fun reviewRelease() {
-        val r = repo ?: return
-        val account = session ?: return
-        if (busy || staging) return
-        val epoch = generation
-        val pub = publisher(epoch, account, blocked)
-        val chosen = files.toList()
-        val (t, n, body) = Triple(tag, title, notes)
-        releasePlan = null
-        note = null
-        existingRelease = null
-        task = Task.Running(null, "Checking the release")
-        scope.launch {
-            val result: Task = try {
-                val plan = withContext(io) { pub.prepareRelease(r, t, n, body, chosen) }
-                if (epoch == generation) { releasePlan = plan; pop = Pop.CONFIRM_RELEASE }
-                Task.Idle
-            } catch (e: CancellationException) { throw e
-            } catch (e: Exception) { failed(e) }
-            if (epoch == generation) task = result
-        }
-    }
-
-    fun publishRelease() {
-        val plan = releasePlan ?: return
-        val account = session ?: return
-        if (busy || staging || plan.repo != repo || plan.files != files.toList()) return
-        pop = Pop.NONE
-        releasePlan = null
-        val epoch = generation
-        val pub = publisher(epoch, account, blocked)
-        val done = "Draft release ready for commit ${plan.base}. Check it on GitHub before you tap Publish there, and don't publish if the tag ${plan.tag} was made by something else."
-        run({ progress -> done to pub.release(plan) { progress(null, it) } }, "Open draft release") { tag = ""; title = ""; notes = "" }
-    }
-
-    fun loadWorkflows() {
-        val r = repo ?: return
-        workflowError = null
-        val gh = api(generation)
-        workflowJob?.cancel()
-        workflowJob = scope.launch {
-            try { workflows = withContext(io) { Workflows.list(gh, r) } }
-            catch (e: CancellationException) { throw e }
-            catch (e: Exception) { workflowError = message(e) }
-        }
-    }
-
-    fun selectWorkflow(w: Workflow) {
-        pop = Pop.NONE
-        workflow = w; workflowError = null; task = Task.Idle
+    /** Records a merged upload: the line under "Uploaded" and the recent list. */
+    private fun landed(r: Repo, url: String, time: String) {
+        val first = files.firstOrNull()?.name ?: return
+        val name = first + if (files.size > 1) " and ${files.size - 1} more" else ""
+        recent = (listOf(Recent(name, r.name, url, now())) + recent).take(3)
+        store.recent = recent
+        val where = if (files.size > 1) "${files.size} files" else approved?.files?.singleOrNull()?.path ?: first
+        receipt = "$where on ${r.defaultBranch}$time"
     }
 
     companion object {

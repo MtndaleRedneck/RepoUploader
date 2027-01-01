@@ -130,6 +130,54 @@ class ScreenTest {
         assertTrue(fake.log.none { it.startsWith("POST") })
     }
 
+    @Test fun aStalePreviewIsShownAgainBeforeUploadCanBeTapped() {
+        val m = model(true)
+        share(m, "notes.txt", "hello\n")
+        m.pop = Pop.NONE; idle()
+        val field = Model::class.java.getDeclaredField("current\$delegate").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        (field.get(m) as androidx.compose.runtime.MutableState<Task>).value = Task.Failed("The repository changed after the preview.", null)
+        m.refreshPreview(); idle()
+        assertEquals(Task.Idle, m.task)
+        assertNotNull(m.preview)
+    }
+
+    @Test fun anOccupiedDestinationCanBeMovedInPlace() {
+        fake.existing = "x"
+        fake.existingName = "notes.txt"
+        fake.existingMode = "120000"
+        val m = model(true)
+        share(m, "notes.txt", "hello\n")
+        m.pop = Pop.NONE; idle()
+        assertNotNull(m.previewError)
+        shoot(m, "destination-occupied")
+        m.setTargetFolder("docs"); idle()
+        assertEquals("docs/notes.txt", m.approved?.files?.single()?.path)
+    }
+
+    @Test fun aBlockedBranchNameCanBeChangedInPlace() {
+        val m = model(true, BlockedSettings(true, listOf("Anytown")))
+        share(m, "notes.txt", "hello\n")
+        m.pop = Pop.NONE; idle()
+        m.branch = "anytown-fix"
+        m.publish()
+        for (i in 0 until 100) { if (m.task is Task.Failed) break; Thread.sleep(100); idle() }
+        assertTrue(m.task.toString(), m.task is Task.Failed && m.hits.isNotEmpty())
+        shoot(m, "blocked-branch")
+        m.branch = "fix"
+        m.setTargetFolder(m.folder); idle()
+        assertTrue(m.hits.isEmpty() && m.task is Task.Idle && m.approved != null)
+    }
+
+    @Test fun notificationsNeverNameFiles() {
+        val notes = app.getSystemService(android.app.NotificationManager::class.java)
+        UploadService.update(app, Task.Running(Step.MERGE, "secret-plan.txt"), Task.Failed("secret-plan.txt did not pass", null))
+        val shown = shadowOf(notes).allNotifications.single()
+        assertEquals("Open RepoUpload to see why.", shown.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString())
+        UploadService.update(app, Task.Failed("x", null), Task.Idle)
+        assertTrue(shadowOf(notes).allNotifications.isEmpty())
+    }
+
     @Test fun aDroppedConnectionDoesNotLoseTheSignIn() {
         fake.userDrops = 2
         val m = model(false)
@@ -154,20 +202,6 @@ class ScreenTest {
         assertEquals(".github/workflows", m.folder)
     }
 
-    @Test fun releaseIsReviewedBeforeAnythingIsWritten() {
-        val m = model(true)
-        share(m, "app-1.0.apk", "x")
-        m.setTab(Mode.RELEASE); m.tag = "v1"; m.notes = "First version."; idle()
-        m.reviewRelease(); idle()
-        assertEquals(Pop.CONFIRM_RELEASE, m.pop)
-        assertEquals("base0", m.releasePlan?.base)
-        assertTrue(fake.log.none { it.startsWith("POST") })
-        shoot(m, "confirm-release")
-        m.publishRelease(); idle()
-        assertTrue(m.task.toString(), m.task is Task.Done)
-        shoot(m, "release-done")
-    }
-
     @Test fun newBlockedWordsDuringATokenRefreshStopTheBrowse() {
         val store = Store(app, Plain)
         store.session = Session("old", "r", 1, "me", 7, true)
@@ -180,13 +214,80 @@ class ScreenTest {
         assertTrue(fake.log.toString(), fake.log.none { it.contains("/contents/") })
     }
 
-    @Test fun blockedWordsAndOtherTabs() {
+    @Test fun blockedWords() {
         val m = model(true, BlockedSettings(true, listOf("Anytown")))
         share(m, "notes.txt", "Meet in Anytown\n")
         assertEquals(1, m.hits.size)
         shoot(m, "blocked")
-        m.setTab(Mode.RELEASE); m.tag = "v1.0"; idle(); shoot(m, "release")
-        m.setTab(Mode.WORKFLOW); idle(); m.selectWorkflow(m.workflows!!.single()); idle(); shoot(m, "workflow")
-        assertEquals("Release", m.workflow?.name)
+    }
+
+    @Test fun pinsStayAndShowInTheList() {
+        val m = model(true)
+        m.togglePin(m.repos[2])
+        assertEquals(setOf("me/notes-app"), Store(app, Plain).pins)
+        share(m, "notes.txt", "hello\n")
+        shoot(m, "picker-pinned")
+        m.togglePin(m.repos.first { it.name == "demo" })
+        m.signOut()
+        assertTrue(Store(app, Plain).pins.isEmpty())
+    }
+
+    @Test fun mainScreenStates() {
+        fake.repoPrivate = true
+        fake.existing = null
+        val store = Store(app, Plain)
+        val m = model(true)
+        store.repos = listOf(Repo("me/demo", "main", true, "", 23))
+        val n = Model(app, store.apply {
+            recent = listOf(Recent("publish-app.yml", "demo", "https://github.com/me/demo/pull/3", 1798740000000), Recent("notes.txt", "website", "https://github.com/me/website/pull/2", 1798653600000))
+            setDuration("me/demo", 40_000)
+        }, fake, Dispatchers.Main, Dispatchers.Main)
+        assertNotNull(m)
+        share(n, "notes.txt", "Buy milk\nCall the plumber\nSend the invoice\n")
+        n.pop = Pop.NONE; idle(); shoot(n, "v3-private")
+        val field = Model::class.java.getDeclaredField("current\$delegate").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val state = field.get(n) as androidx.compose.runtime.MutableState<Task>
+        state.value = Task.Running(Step.CHECKS, "Waiting for checks")
+        Model::class.java.getDeclaredField("startedAt").apply { isAccessible = true }.setLong(n, System.currentTimeMillis() - 14_000)
+        Model::class.java.getDeclaredField("expected").apply { isAccessible = true }.setLong(n, 40_000)
+        shoot(n, "v3-running")
+    }
+
+    @Test fun mainScreenPublicAndFinished() {
+        fake.existing = "Buy milk\nCall the plumber\n"
+        val m = model(true)
+        share(m, "release-notes.md", "Buy oat milk\nCall the plumber\nSend the invoice\n")
+        m.pop = Pop.NONE; idle(); shoot(m, "v3-public")
+        fake.checkConclusion = "success"
+        m.publish()
+        for (i in 0 until 100) { idle(); if (m.task is Task.Done || m.task is Task.Failed) break; Thread.sleep(200) }
+        assertTrue(m.task.toString(), m.merged)
+        assertEquals("release-notes.md", m.recent.first().file)
+        shoot(m, "v3-finished")
+    }
+
+    @Test fun aNewerFileWithTheSameNameShowsItsChanges() {
+        fake.existing = "one\ntwo\n"
+        val m = model(true)
+        share(m, "release-notes.md", "one\nthree\n")
+        assertTrue(m.preview!!.single().replaces && !m.preview!!.single().same)
+        assertEquals(listOf('-', '+'), m.preview!!.single().diff!!.map { it.tag }.filter { it != ' ' })
+    }
+
+    @Test fun aNewNumberedVersionShowsWhatIsNew() {
+        fake.repoPrivate = true
+        fake.existingName = "publish-notes-3.md"
+        fake.existing = "Publish dev.3\nClipboard opens in private tabs.\nPassword fields start on.\n"
+        val store = Store(app, Plain)
+        val m = model(true)
+        store.repos = listOf(Repo("me/demo", "main", true, "", 23))
+        val n = Model(app, store, fake, Dispatchers.Main, Dispatchers.Main)
+        assertNotNull(m)
+        share(n, "publish-notes-4.md", "Publish dev.4\nClipboard opens in private tabs.\nPassword fields start on.\nHolding the emoji key opens the clipboard.\n")
+        n.pop = Pop.NONE; idle()
+        assertEquals("publish-notes-3.md", n.preview!!.single().previous)
+        assertFalse(n.preview!!.single().replaces)
+        shoot(n, "v4-new-version")
     }
 }

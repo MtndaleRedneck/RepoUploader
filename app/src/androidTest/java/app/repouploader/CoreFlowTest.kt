@@ -50,8 +50,13 @@ class CoreFlowTest {
         store.repos = listOf(Repo("me/demo", "main", false, "", 23))
         assertEquals("me", Store(context, KeystoreSealer()).session?.login)
         var clock = System.currentTimeMillis()
+        // Allowed up front, so Android's question does not cover the screen under test.
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
         instrumentation.runOnMainSync {
-            (context.applicationContext as App).model = Model(context.applicationContext, store, fake, pause = { clock += it }, now = { clock })
+            val app = context.applicationContext as App
+            app.model = Model(app, store, fake, pause = { clock += it }, now = { clock })
+            app.model.onTask = { before, after -> UploadService.update(app, before, after) }
         }
 
         val values = ContentValues().apply {
@@ -82,47 +87,6 @@ class CoreFlowTest {
         device.wait(Until.gone(By.textContains("Search your repositories")), 10_000)
     }
 
-    private fun swipeToEndOfList() {
-        var tries = 0
-        while (tries++ < 8 && device.wait(Until.hasObject(By.textContains("Scroll to the end")), 2_000)) {
-            val x = device.displayWidth / 2
-            device.swipe(x, device.displayHeight * 2 / 3, x, device.displayHeight / 3, 60)
-            device.waitForIdle()
-        }
-        device.waitForIdle()
-    }
-
-    @Test fun aLongReleaseMustBeReadToTheEnd() {
-        val (fake, intent) = launchShared("change-log.md")
-        ActivityScenario.launch<MainActivity>(intent).use {
-            pickRepo()
-            see("change-log.md")
-            instrumentation.runOnMainSync {
-                val m = (context.applicationContext as App).model
-                m.setTab(Mode.RELEASE); m.tag = "v1"; m.notes = (1..60).joinToString("\n") { n -> "Change $n" }
-            }
-            see("Review release")
-            device.findObject(By.text("Review release")).click()
-            see("Check the draft release")
-            see("Scroll to the end")
-            device.findObject(By.text("Create draft release")).click()
-            device.waitForIdle()
-            assertTrue(fake.log.none { line -> line.startsWith("POST") })
-            shot("4-long-list")
-            swipeToEndOfList()
-            // Reading it all is not enough: the early-publish warning has to be accepted too.
-            device.findObject(By.text("Create draft release")).click()
-            device.waitForIdle()
-            assertTrue(fake.log.none { line -> line.startsWith("POST") })
-            device.findObject(By.text("I understand it could be published early")).click()
-            device.waitForIdle()
-            shot("4-agreed")
-            device.findObject(By.text("Create draft release")).click()
-            see("Draft release ready")
-            shot("5-draft")
-        }
-    }
-
     @Test fun signingOutAsksFirst() {
         val (_, intent) = launchShared("notes.md")
         ActivityScenario.launch<MainActivity>(intent).use {
@@ -143,10 +107,18 @@ class CoreFlowTest {
         ActivityScenario.launch<MainActivity>(intent).use {
             pickRepo()
             see("release-notes.md")
-            see("lines added")
+            see("Tap Upload to replace")
             shot("1-preview")
-            device.findObject(By.text("Upload and merge")).click()
-            see("Merged into main")
+            device.findObject(By.text("Upload")).click()
+            see("Uploaded to demo")
+        val shade = context.getSystemService(android.app.NotificationManager::class.java)
+        var told = false
+        for (n in 0 until 50) {
+            told = shade.activeNotifications.any { it.notification.extras.getCharSequence(android.app.Notification.EXTRA_TITLE) == "Uploaded" }
+            if (told) break
+            Thread.sleep(100)
+        }
+        assertTrue("No finished notification", told)
             shot("3-published")
         }
         assertFalse(fake.log.any { it.startsWith("PATCH") })

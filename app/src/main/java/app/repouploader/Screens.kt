@@ -55,9 +55,7 @@ fun Root(m: Model) {
         when (m.pop) {
             Pop.REPO -> RepoSheet(m)
             Pop.FOLDER -> FolderSheet(m)
-            Pop.WORKFLOW -> WorkflowSheet(m)
             Pop.PASTE -> PasteSheet(m)
-            Pop.CONFIRM_RELEASE -> ConfirmReleaseSheet(m)
             Pop.NONE -> {}
         }
     }
@@ -231,18 +229,24 @@ fun PasteSheet(m: Model) {
 @Composable
 fun RepoSheet(m: Model) {
     var query by remember { mutableStateOf("") }
+    // A repository made a minute ago should be there without a button to press.
+    androidx.compose.runtime.LaunchedEffect(Unit) { m.loadRepos() }
     Sheet("Choose a repository", { m.pop = Pop.NONE }) {
         Field(query, { query = it }, "Search your repositories")
         Spacer(Modifier.height(8.dp))
         val shown = m.repos.filter { it.fullName.contains(query.trim(), true) }
         if (shown.isEmpty()) Text(if (m.reposBusy) "Loading\u2026" else "No repositories found.", style = T.Caption, modifier = Modifier.padding(vertical = 12.dp))
+        val (top, rest) = shown.partition { it.fullName in m.pins }
         LazyColumn(Modifier.weight(1f, fill = false)) {
             val owner = m.session?.login
-            items(shown, key = { it.fullName }) { r ->
-                SheetRow(if (r.fullName.substringBefore('/') == owner) r.name else r.fullName, r.fullName == m.repo?.fullName) { m.selectRepo(r) }
+            val row: @Composable (Repo) -> Unit = { r ->
+                RepoRow(if (r.fullName.substringBefore('/') == owner) r.name else r.fullName, r.isPrivate, r.fullName == m.repo?.fullName, r.fullName in m.pins, { m.togglePin(r) }) { m.selectRepo(r) }
             }
+            items(top, key = { it.fullName }) { row(it) }
+            if (top.isNotEmpty() && rest.isNotEmpty()) item { Box(Modifier.padding(vertical = 6.dp).fillMaxWidth().height(1.dp).background(C.Outline)) }
+            items(rest, key = { it.fullName }) { row(it) }
         }
-        LinkRow(if (m.reposBusy) "Refreshing\u2026" else "Refresh list") { m.loadRepos() }
+        Spacer(Modifier.height(8.dp))
     }
 }
 
@@ -251,7 +255,7 @@ fun FolderSheet(m: Model) {
     var at by remember { mutableStateOf(m.folder) }
     var typed by remember { mutableStateOf("") }
     androidx.compose.runtime.LaunchedEffect(at) { m.browse(at) }
-    Sheet("Choose a folder", { m.pop = Pop.NONE }) {
+    Sheet("Folder and branch", { m.pop = Pop.NONE }) {
         Text(if (at.isEmpty()) "Top of the repository" else "$at/", style = T.Caption)
         Spacer(Modifier.height(8.dp))
         LazyColumn(Modifier.weight(1f, fill = false)) {
@@ -266,82 +270,10 @@ fun FolderSheet(m: Model) {
             SmallButton("Add", Modifier.width(72.dp), enabled = typed.isNotBlank()) { at = Paths.join(at, typed.trim().trim('/')); typed = "" }
         }
         Spacer(Modifier.height(8.dp))
+        Field(m.branch, { m.branch = it }, "Branch name (blank: made for you)")
+        Spacer(Modifier.height(8.dp))
         SmallButton("Use this folder", Modifier.fillMaxWidth(), accent = true) { m.setTargetFolder(at) }
         Spacer(Modifier.height(8.dp))
-    }
-}
-
-@Composable
-fun WorkflowSheet(m: Model) {
-    Sheet("Choose a workflow", { m.pop = Pop.NONE }) {
-        val list = m.workflows
-        if (list.isNullOrEmpty()) Text(if (list == null) m.workflowError ?: "Loading\u2026" else "This repository has no workflows.", style = T.Caption, modifier = Modifier.padding(vertical = 12.dp))
-        LazyColumn(Modifier.weight(1f, fill = false)) { items(list.orEmpty()) { w -> SheetRow(w.name, w.id == m.workflow?.id, Glyph.FILE) { m.selectWorkflow(w) } } }
-    }
-}
-
-/** The whole list of what is about to be sent. The button works once all of it has been on screen. */
-@Composable
-private fun ColumnScope.Manifest(
-    action: String,
-    onConfirm: () -> Unit,
-    agreed: Boolean = true,
-    agreement: @Composable () -> Unit = {},
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    val scroll = rememberScrollState()
-    Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(scroll), content = content)
-    Spacer(Modifier.height(10.dp))
-    // maxValue is Int.MAX_VALUE until the list has been measured.
-    val seen = scroll.maxValue != Int.MAX_VALUE && scroll.value >= scroll.maxValue
-    var read by remember { mutableStateOf(false) }
-    if (seen) read = true
-    if (!read) {
-        Text("Scroll to the end of the list to continue.", style = T.Caption)
-        Spacer(Modifier.height(8.dp))
-    }
-    agreement()
-    BigButton(action, read && agreed, onConfirm)
-    Spacer(Modifier.height(8.dp))
-}
-
-@Composable
-private fun Detail(label: String, value: String) {
-    Text(label, style = T.Caption)
-    Text(value, style = T.Strong)
-    Spacer(Modifier.height(8.dp))
-}
-
-@Composable
-fun ConfirmReleaseSheet(m: Model) {
-    val plan = m.releasePlan ?: return
-    var agreed by remember(plan) { mutableStateOf(false) }
-    Sheet("Check the draft release", { m.pop = Pop.NONE }) {
-        Text("The files go to GitHub as soon as you tap. The draft is private while it fills, but anyone with write access to this repository could publish it early." +
-            if (plan.repo.isPrivate) "" else " This repository is public, so that would show the files to everyone.", style = T.Body)
-        Spacer(Modifier.height(10.dp))
-        Manifest("Create draft release", { m.publishRelease() }, agreed, {
-            Press(Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = Flat, onClick = { agreed = !agreed }) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("I understand it could be published early", style = T.Body, modifier = Modifier.weight(1f))
-                    Spacer(Modifier.width(12.dp))
-                    Switch(agreed)
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-        }) {
-            Detail("Repository", plan.repo.fullName)
-            Detail("From ${plan.repo.defaultBranch} at commit", plan.base)
-            Detail("Tag", plan.tag)
-            Detail("Title", plan.name)
-            Detail("Release notes", plan.notes.ifBlank { "None" })
-            Text(if (plan.files.isEmpty()) "No files attached" else Model.count(plan.files.size, "file"), style = T.Caption)
-            plan.files.forEach {
-                Text(it.name, style = T.Strong)
-                Text(Model.size(it.size), style = T.Caption)
-                Spacer(Modifier.height(4.dp))
-            }
-        }
     }
 }
 

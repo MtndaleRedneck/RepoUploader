@@ -63,6 +63,9 @@ data class BlockedSettings(
     val importedCount: Int get() = Blocked.parse(ruleText).let { p -> p.rules.count { !it.allow } + p.words.size }
 }
 
+/** One finished upload. */
+data class Recent(val file: String, val repo: String, val url: String, val at: Long)
+
 /** Everything the app remembers. Sign-in and blocked words are encrypted. */
 class Store(context: Context, private val sealer: Sealer) {
     private val p = context.getSharedPreferences("s", Context.MODE_PRIVATE)
@@ -103,8 +106,24 @@ class Store(context: Context, private val sealer: Sealer) {
         get() = p.getString("repo", "")!!
         set(v) = p.edit().putString("repo", v).apply()
 
-    fun folder(repo: String): String = p.getString("folder:$repo", "")!!
-    fun setFolder(repo: String, folder: String) = p.edit().putString("folder:$repo", folder).apply()
+    var pins: Set<String>
+        get() = p.getStringSet("pins", emptySet())!!.toSet()
+        set(v) = p.edit().putStringSet("pins", v).apply()
+
+    /** The last few finished uploads, newest first. */
+    var recent: List<Recent>
+        get() = try {
+            val a = JSONArray(p.getString("recent", "[]"))
+            List(a.length()) { a.getJSONObject(it).let { o -> Recent(o.getString("f"), o.getString("r"), o.getString("u"), o.getLong("t")) } }
+        } catch (e: Exception) { emptyList() }
+        set(v) {
+            val a = JSONArray()
+            v.forEach { a.put(JSONObject().put("f", it.file).put("r", it.repo).put("u", it.url).put("t", it.at)) }
+            p.edit().putString("recent", a.toString()).apply()
+        }
+
+    fun duration(repo: String): Long = p.getLong("took:$repo", 0)
+    fun setDuration(repo: String, ms: Long) = p.edit().putLong("took:$repo", ms).apply()
 
     var accent: Int
         get() = p.getInt("accent", 0)
@@ -115,8 +134,8 @@ class Store(context: Context, private val sealer: Sealer) {
 
     fun forgetAccount() {
         session = null
-        val e = p.edit().remove("repos").remove("repo")
-        p.all.keys.filter { it.startsWith("folder:") }.forEach { e.remove(it) }
+        val e = p.edit().remove("repos").remove("repo").remove("pins").remove("recent")
+        p.all.keys.filter { it.startsWith("folder:") || it.startsWith("took:") }.forEach { e.remove(it) }
         e.commit()
     }
 

@@ -76,12 +76,6 @@ class GitHub(private val transport: Transport, private val token: () -> String) 
         }
     }
 
-    fun uploadAsset(repo: String, releaseId: Long, name: String, file: File) {
-        val r = transport.send(
-            Req("POST", "$UPLOADS/repos/$repo/releases/$releaseId/assets?name=${seg(name)}", headers(), file = file, contentType = "application/octet-stream")
-        )
-        if (r.code !in 200..299) throw error(r)
-    }
 
     /** Every repository the sign-in can write to, most recently pushed first. */
     fun repositories(appToken: Boolean): List<Repo> {

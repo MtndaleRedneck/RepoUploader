@@ -61,6 +61,9 @@ enum class Glyph(val d: String) {
     FOLDER("M3 6h6l2 2h10v11H3z"),
     CHECK("M5 12l5 5 9-10"),
     CLOSE("M6 6l12 12M18 6L6 18"),
+    LOCK("M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3"),
+    GLOBE("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM3 12h18M12 3c2.5 2.5 3.8 5.6 3.8 9s-1.3 6.5-3.8 9c-2.5-2.5-3.8-5.6-3.8-9s1.3-6.5 3.8-9z"),
+    PIN("M9 4h6l-1 6 3.5 4h-11L10 10zM12 14v6"),
 }
 
 @Composable
@@ -284,6 +287,23 @@ fun SheetRow(text: String, selected: Boolean = false, icon: Glyph? = Glyph.REPO,
             if (icon != null) { Icon(icon); Spacer(Modifier.width(12.dp)) }
             Text(text, style = T.Body.copy(fontSize = 15.sp, color = if (selected) C.AccentText else C.Text), modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (selected) Icon(Glyph.CHECK, C.Accent, 18.dp)
+        }
+    }
+}
+
+/** A repository in the picker: lock or globe, name, and a pin that keeps it at the top. */
+@Composable
+fun RepoRow(name: String, private: Boolean, selected: Boolean, pinned: Boolean, onPin: () -> Unit, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(14.dp)).then(if (selected) Modifier.background(C.RaisedBrush) else Modifier), verticalAlignment = Alignment.CenterVertically) {
+        Press(Modifier.weight(1f).fillMaxHeight(), onClick = onClick, align = Alignment.CenterStart) {
+            Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (private) Glyph.LOCK else Glyph.GLOBE)
+                Spacer(Modifier.width(12.dp))
+                Text(name, style = T.Body.copy(fontSize = 15.sp, color = if (selected) C.AccentText else C.Text), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Press(Modifier.size(48.dp), label = if (pinned) "Unpin $name" else "Pin $name", onClick = onPin) {
+            Icon(Glyph.PIN, if (pinned) C.Accent else C.Track, 20.dp)
         }
     }
 }

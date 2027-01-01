@@ -56,6 +56,22 @@ class LogicTest {
         assertFalse(f.log.any { it.startsWith("PATCH") || it.startsWith("DELETE") })
     }
 
+    @Test fun aRefusedMergeRecheckKeepsThePullRequestLink() {
+        val f = FakeGitHub()
+        val pub = publisher(f)
+        val u = pub.upload(pub.prepare(repo, "", listOf(file("a.md", "x")))) { _, _ -> }
+        f.repoPrivate = !f.repoPrivate
+        assertEquals(u.url, assertThrows(Stop::class.java) { pub.merge(u) }.url)
+    }
+
+    @Test fun anUnreadableMergeRecheckKeepsThePullRequestLink() {
+        val f = FakeGitHub()
+        val u = publisher(f).upload(publisher(f).prepare(repo, "", listOf(file("a.md", "x")))) { _, _ -> }
+        f.brokenPr = true
+        assertEquals(u.url, assertThrows(Stop::class.java) { publisher(f).merge(u) }.url)
+        assertTrue(f.log.none { it.startsWith("PUT") })
+    }
+
     @Test fun movedMainRequiresANewPreview() {
         val f = FakeGitHub()
         val pub = publisher(f)
@@ -88,90 +104,12 @@ class LogicTest {
         assertTrue(f.log.none { it.startsWith("POST") })
     }
 
-    @Test fun anExistingTagIsNeverReused() {
-        val f = FakeGitHub().apply { tagSha = "older" }
-        assertThrows(Stop::class.java) { publisher(f).prepareRelease(repo, "v1", "", "n", listOf(file("a.apk", "x"))) }
-        assertTrue(f.log.none { it.startsWith("POST") })
-    }
-
     @Test fun blockedWordStopsBeforeAnythingIsSent() {
         val f = FakeGitHub()
         val rules = Blocked.wordRules(listOf("Main St"))
         val e = assertThrows(BlockedFound::class.java) { publisher(f, rules).prepare(repo, "", listOf(file("a.md", "ok\nmeet at main st\n"))) }
         assertEquals(Hit("a.md", 2, "Main St"), e.hits.single())
         assertTrue(f.log.isEmpty())
-        assertThrows(BlockedFound::class.java) { publisher(f, rules).prepareRelease(repo, "v1", "", "see Main St", emptyList()) }
-    }
-
-    @Test fun releaseStaysDraftUntilFilesAreIn() {
-        val f = FakeGitHub()
-        val pub = publisher(f)
-        val plan = pub.prepareRelease(repo, "v1", "", "notes", listOf(file("a.apk", "x")))
-        assertEquals("base0", plan.base)
-        assertTrue(f.log.none { it.startsWith("POST") })
-        val url = pub.release(plan) {}
-        val i = f.log.indexOf("POST /repos/me/demo/releases/9/assets")
-        assertTrue(i > f.log.indexOf("POST /repos/me/demo/releases"))
-        assertTrue(f.log.none { it.startsWith("PATCH") })
-        assertEquals("https://github.com/me/demo/releases/tag/untagged-1", url)
-        assertTrue(f.bodies.getValue("POST /repos/me/demo/releases").contains("\"draft\":true"))
-    }
-
-    @Test fun aBranchThatMovedAfterReviewStopsTheRelease() {
-        val f = FakeGitHub()
-        val pub = publisher(f)
-        val plan = pub.prepareRelease(repo, "v1", "", "n", listOf(file("a.apk", "x")))
-        f.base = "new-base"
-        assertThrows(Stop::class.java) { pub.release(plan) {} }
-        assertTrue(f.log.none { it.startsWith("POST") })
-    }
-
-    @Test fun aRenamedAssetOrMovedTagMeansNotReady() {
-        for (f in listOf(FakeGitHub().apply { renameAssets = true }, FakeGitHub())) {
-            val pub = publisher(f)
-            val plan = pub.prepareRelease(repo, "v1", "", "n", listOf(file("a.apk", "x")))
-            if (!f.renameAssets) {
-                // Someone else makes the tag while the draft is being filled.
-                val moving = Publisher(GitHub(Transport { req -> f.send(req).also { if (req.url.contains("/assets?name=")) f.tagSha = "other" } }) { "t" }, { me }, { emptyList() })
-                assertThrows(Stop::class.java) { moving.release(plan) {} }
-            } else assertThrows(Stop::class.java) { pub.release(plan) {} }
-        }
-    }
-
-    @Test fun publishingWhileItFillsStopsTheRemainingUploads() {
-        val f = FakeGitHub().apply { publishedAfter = 1 }
-        val pub = publisher(f)
-        val plan = pub.prepareRelease(repo, "v1", "", "n", listOf(file("a.apk", "x"), file("b.apk", "y")))
-        val e = assertThrows(Stop::class.java) { pub.release(plan) {} }
-        assertEquals(Publisher.PUBLISHED_EARLY, e.message)
-        assertEquals(1, f.log.count { it == "POST /repos/me/demo/releases/9/assets" })
-    }
-
-    @Test fun anEarlyPublishIsReportedEvenIfTheFileListCannotBeRead() {
-        val f = FakeGitHub().apply { publishedAfter = 1; failAssetList = true }
-        val pub = publisher(f)
-        val plan = pub.prepareRelease(repo, "v1", "", "n", listOf(file("a.apk", "x")))
-        val e = assertThrows(Stop::class.java) { pub.release(plan) {} }
-        assertEquals(Publisher.PUBLISHED_EARLY, e.message)
-    }
-
-    @Test fun aFailureWhileFillingKeepsTheDraftLink() {
-        val f = FakeGitHub()
-        val plan = publisher(f).prepareRelease(repo, "v1", "", "n", listOf(file("a.apk", "x")))
-        val changing = Publisher(GitHub(Transport { req -> f.send(req).also { if (req.method == "POST" && req.url.endsWith("/releases")) f.repoPrivate = true } }) { "t" }, { me }, { emptyList() })
-        val e = assertThrows(Stop::class.java) { changing.release(plan) {} }
-        assertEquals("https://github.com/me/demo/releases/tag/untagged-1", e.url)
-        assertTrue(e.message!!.contains("partly filled"))
-    }
-
-    @Test fun aFailedFileUploadStopsAtOnceAndSaysSo() {
-        val f = FakeGitHub().apply { failUpload = true }
-        val pub = publisher(f)
-        val plan = pub.prepareRelease(repo, "v1", "", "n", listOf(file("a.apk", "x"), file("b.apk", "y")))
-        val e = assertThrows(Stop::class.java) { pub.release(plan) {} }
-        assertTrue(e.message!!, e.message!!.startsWith("Uploading a.apk did not finish.") && e.message!!.endsWith(Publisher.PARTLY))
-        assertEquals("https://github.com/me/demo/releases/tag/untagged-1", e.url)
-        assertEquals(1, f.log.count { it == "POST /repos/me/demo/releases/9/assets" })
     }
 
     @Test fun aPrivateRepositoryWithoutRulesetsStillUploads() {
@@ -186,12 +124,6 @@ class LogicTest {
         val pub = publisher(f)
         val plan = pub.prepare(repo.copy(isPrivate = true), "", listOf(file("a.md", "x")))
         assertThrows(Stop::class.java) { pub.upload(plan) { _, _ -> } }
-    }
-
-    @Test fun releaseNamesWithSpacesAreRefusedBeforeSending() {
-        val f = FakeGitHub()
-        assertThrows(Stop::class.java) { publisher(f).prepareRelease(repo, "v1", "", "n", listOf(file("my app.apk", "x"))) }
-        assertTrue(f.log.isEmpty())
     }
 
     @Test fun aRepositoryThatChangedAfterThePreviewGetsNothing() {
@@ -320,10 +252,6 @@ class LogicTest {
         assertEquals("ce013625030ba8dba906f756967f9e9ca394464a", blobSha(tmp.newFile().apply { writeText("hello\n") }))
     }
 
-    @Test fun workflowsOpenOnGitHub() {
-        assertEquals("https://github.com/me/demo/actions/workflows/release.yml", Workflows.page(repo, Workflow(3, "Release", ".github/workflows/release.yml")))
-    }
-
     @Test fun deviceSignInStates() {
         var reply = """{"error":"authorization_pending"}"""
         val flow = DeviceFlow(Transport { Res(200, reply) }, now = { 1000 })
@@ -345,5 +273,39 @@ class LogicTest {
 
     @Test fun repositoriesComeFromTheInstallation() {
         assertEquals(listOf("me/demo"), GitHub(FakeGitHub()) { "t" }.repositories(true).map { it.fullName })
+    }
+
+    @Test fun thePreviousNumberedVersionIsTheHighestLowerOne() {
+        val names = listOf("publish-dev2.yml", "publish-dev3.yml", "publish-dev10.yml", "release.yml", "clip.mp3")
+        assertEquals("publish-dev3.yml", Versions.previous("publish-dev4.yml", names))
+        assertEquals("publish-dev10.yml", Versions.previous("publish-dev11.yml", names))
+        assertNull(Versions.previous("publish-dev1.yml", names))
+        assertNull(Versions.previous("clip.mp4", names))
+        assertNull(Versions.previous("release.yml", names))
+    }
+
+    @Test fun aNewWorkflowVersionIsComparedWithTheOneBeforeIt() {
+        val f = FakeGitHub()
+        fun tree(vararg e: String) = Res(200, "{\"tree\":[" + e.joinToString(",") + "]}")
+        fun dir(name: String, sha: String) = "{\"path\":\"$name\",\"type\":\"tree\",\"mode\":\"040000\",\"sha\":\"$sha\"}"
+        val gh = GitHub(Transport { req ->
+            when {
+                req.url.endsWith("/git/trees/tree0") -> tree(dir(".github", "t1"))
+                req.url.endsWith("/git/trees/t1") -> tree(dir("workflows", "t2"))
+                req.url.endsWith("/git/trees/t2") -> tree("{\"path\":\"publish-dev3.yml\",\"type\":\"blob\",\"mode\":\"100644\",\"sha\":\"old\",\"size\":9}")
+                else -> f.send(req)
+            }
+        }) { "t" }
+        f.existing = "name: 3\n"
+        val plan = Publisher(gh, { me }, { emptyList() }).prepare(repo, ".github/workflows", listOf(file("publish-dev4.yml", "name: 4\n")))
+        assertNull(plan.files.single().old)
+        assertEquals(Prior("publish-dev3.yml", "name: 3\n"), plan.files.single().prior)
+    }
+
+    @Test fun packedDataIsFoldedAway() {
+        val packed = "A".repeat(76)
+        val shown = Diff.readable(Diff.diff("name: 3\n$packed\nQUJDREVG\nPATCH\n", "name: 4\n${"B".repeat(76)}\nR0hJSktM\nPATCH\n")!!)
+        assertTrue(shown.none { it.text.length > 60 })
+        assertTrue(shown.any { it.tag == '@' && it.text.endsWith(", changed") })
     }
 }

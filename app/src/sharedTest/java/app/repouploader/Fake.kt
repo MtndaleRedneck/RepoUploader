@@ -24,6 +24,7 @@ class FakeGitHub : Transport {
     var rulesDenied = ""
     var failUpload = false
     var failPr = false
+    var brokenPr = false
     var repoPrivate = false
     var defaultBranch = "main"
     var onTokenRefresh: () -> Unit = {}
@@ -83,6 +84,7 @@ class FakeGitHub : Transport {
             key == "POST $r/git/refs" -> { branch = JSONObject(req.body!!).getString("ref").removePrefix("refs/heads/"); ok(obj("ref" to branch)) }
             key == "POST $r/pulls" && failPr -> Res(500, "{}")
             key == "GET $r/pulls" -> ok(JSONArray())
+            brokenPr && key == "GET $r/pulls/4" -> ok(obj("number" to 4, "state" to "open"))
             key == "POST $r/pulls" || path == "$r/pulls/4" -> ok(pr("head$commits"))
             path == "$r/actions/runs" -> {
                 val a = JSONArray()

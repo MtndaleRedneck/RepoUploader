@@ -35,6 +35,27 @@ object Diff {
         return out
     }
 
+    private val encoded = Regex("[A-Za-z0-9+/=]+")
+
+    /** Folds packed data, such as the patch inside a publish file, into one line that says so. */
+    fun readable(all: List<DiffLine>): List<DiffLine> {
+        val out = ArrayList<DiffLine>()
+        var run = 0
+        var changed = false
+        fun close() {
+            if (run > 0) out += DiffLine('@', "$run lines of packed data" + if (changed) ", changed" else "")
+            run = 0; changed = false
+        }
+        for (l in all) {
+            val t = l.text.trim()
+            // The last line of a packed block is usually shorter than the rest.
+            if (encoded.matches(t) && (t.length >= 60 || (run > 0 && t.length >= 8))) { run++; changed = changed || l.tag != ' ' }
+            else { close(); out += l }
+        }
+        close()
+        return out
+    }
+
     /** Keeps changed lines with [context] lines around them; a '@' line marks each skipped stretch. */
     fun hunks(all: List<DiffLine>, context: Int = 3): List<DiffLine> {
         val keep = BooleanArray(all.size)

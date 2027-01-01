@@ -18,18 +18,18 @@ data class Picked(val name: String, val file: File) {
 /** Something that stops a publish, in words for the user. */
 open class Stop(message: String, val url: String? = null) : Exception(message)
 
+class BranchTaken(name: String, url: String) : Stop("A branch named $name already exists. Pick another name.", url)
 class PreviewChanged(url: String? = null) : Stop("The repository changed after the preview. Check a fresh preview before publishing again.", url)
 
-data class PlannedFile(val path: String, val picked: Picked, val old: Existing?, val blob: String)
+data class PlannedFile(val path: String, val picked: Picked, val old: Existing?, val blob: String, val prior: Prior? = null)
+/** An earlier numbered version of a new file, such as publish-dev3.yml for publish-dev4.yml. Only used to show what changed. */
+data class Prior(val name: String, val text: String)
 data class PublishPlan(val repo: Repo, val base: String, val folder: String, val files: List<PlannedFile>, val message: String, val branch: String = "") {
     val workflow: Boolean get() = files.any { it.path.startsWith(WorkflowFile.FOLDER + "/", true) }
 }
 
 /** A pull request whose checks passed, ready for the user to merge. */
 data class Uploaded(val message: String, val url: String, val repo: Repo, val number: Int, val head: String)
-
-/** Everything a draft release will contain, fixed before the user agrees to it. */
-data class ReleasePlan(val repo: Repo, val base: String, val tag: String, val name: String, val notes: String, val files: List<Picked>, val hashes: List<String>)
 
 class BlockedFound(val hits: List<Hit>) : Exception("Blocked words found")
 
@@ -139,6 +139,29 @@ class Publisher(
         return Existing(sha, size, text)
     }
 
+    /** The highest earlier version in the same folder, or null. Failing to find one never stops an upload. */
+    private fun previous(repo: Repo, rootTree: String, path: String): Prior? = try {
+        val name = path.substringAfterLast('/')
+        var tree: String? = rootTree
+        for (part in path.substringBeforeLast('/', "").split('/').filter { it.isNotEmpty() }) {
+            val list = gh.get("/repos/${repo.fullName}/git/trees/$tree").getJSONArray("tree")
+            tree = (0 until list.length()).map { list.getJSONObject(it) }
+                .firstOrNull { it.getString("path") == part && it.getString("type") == "tree" }?.getString("sha")
+            if (tree == null) break
+        }
+        if (tree == null || Versions.of(name) == null) null else {
+            val list = gh.get("/repos/${repo.fullName}/git/trees/$tree").getJSONArray("tree")
+            val files = (0 until list.length()).map { list.getJSONObject(it) }
+                .filter { it.getString("type") == "blob" && it.getString("mode") in setOf("100644", "100755") }
+            val best = Versions.previous(name, files.map { it.getString("path") })
+            files.firstOrNull { it.getString("path") == best && it.getLong("size") <= MAX_TEXT_PREVIEW }?.let {
+                val o = gh.get("/repos/${repo.fullName}/git/blobs/${it.getString("sha")}")
+                val bytes = Base64.getMimeDecoder().decode(o.getString("content"))
+                if (Blocked.isBinary(bytes)) null else Prior(it.getString("path"), String(bytes))
+            }
+        }
+    } catch (e: Exception) { null }
+
     /** Checks names, messages and contents. Throws [BlockedFound] when anything matches. */
     fun check(texts: List<Pair<String, String>>, files: List<Picked>) {
         val active = rules()
@@ -190,14 +213,14 @@ class Publisher(
             .map { it.getString("path") }.filter { it.substringAfterLast('/') == name && !it.startsWith(".github/") }
         if (Paths.join(usual, name) in at) return usual
         if (name in at) return ""
-        if (at.size > 1) throw Stop("$name is in ${at.size} folders here. Pick the folder under Change folder or branch.")
+        if (at.size > 1) throw Stop("$name is in ${at.size} folders here. Choose the folder.")
         return at.singleOrNull()?.substringBeforeLast('/') ?: usual
     }
 
     /** Candidate names and bytes are checked on-device before any filename is sent. */
     fun prepare(repo: Repo, folder: String, files: List<Picked>): PublishPlan {
         if (files.isEmpty()) throw Stop("Choose a file first.")
-        files.firstOrNull { it.size > MAX_COMMIT_FILE }?.let { throw Stop("A file is over 40 MB. Attach it to a release instead.") }
+        files.firstOrNull { it.size > MAX_COMMIT_FILE }?.let { throw Stop("A file is over 40 MB, which is too big to upload.") }
         val dir = Paths.folder(folder)
         val paths = files.map { Paths.join(dir, it.name) }
         if (paths.toSet().size != paths.size) throw Stop("Two of the files have the same name.")
@@ -207,7 +230,8 @@ class Publisher(
         gh.verifyRepo(repo)
         val base = headOf(repo)
         val rootTree = treeOf(repo, base)
-        val planned = paths.mapIndexed { i, path -> PlannedFile(path, files[i], existing(repo, rootTree, path), hashes[i]) }
+        val planned = paths.mapIndexed { i, path -> val old = existing(repo, rootTree, path)
+            PlannedFile(path, files[i], old, hashes[i], if (old == null) previous(repo, rootTree, path) else null) }
         return PublishPlan(repo, base, dir, planned, Paths.commitMessage(paths, planned.count { it.old != null }))
     }
 
@@ -236,7 +260,7 @@ class Publisher(
         val wanted = Paths.branch(plan.branch, repo.defaultBranch)
         val branch = wanted.ifEmpty { "repouploader/${UUID.randomUUID()}" }
         if (wanted.isNotEmpty() && gh.find("$r/git/ref/heads/${GitHub.path(wanted)}") != null)
-            throw Stop("A branch named $wanted already exists. Pick another name.", "https://github.com/${repo.fullName}/tree/${GitHub.path(wanted)}")
+            throw BranchTaken(wanted, "https://github.com/${repo.fullName}/tree/${GitHub.path(wanted)}")
         // Read before anything is written: each of these has to show its own passing run.
         val expected = plan.files.filter { WorkflowFile.isWorkflowPath(it.path) && WorkflowFile.runsOnPush(it.picked.file.readText(), branch, paths) }
             .map { it.path }.toSet()
@@ -291,7 +315,7 @@ class Publisher(
         try {
             verifyBase(url)
             verifyPr(gh.get("$r/pulls/$number"))
-        } catch (e: Stop) { throw e }
+        } catch (e: Stop) { throw if (e.url != null) e else Stop(e.message!!, url) }
         catch (e: Exception) { throw Stop("Could not recheck the pull request. Open it on GitHub.", url) }
         return Uploaded("Checks passed. ${changed(repo, plan.base, head)}", url, repo, number, head)
     }
@@ -345,14 +369,18 @@ class Publisher(
     fun merge(u: Uploaded): String {
         val repo = u.repo
         val path = "/repos/${repo.fullName}/pulls/${u.number}"
-        gh.verifyRepo(repo)
-        val pr = gh.get(path)
-        val base = pr.getJSONObject("base")
-        if (pr.optString("state") != "open" || pr.getJSONObject("head").getString("sha") != u.head ||
-            base.getString("ref") != repo.defaultBranch || base.getJSONObject("repo").getLong("id") != repo.id)
-            throw Stop("The pull request changed since its checks passed. Look at it on GitHub.", u.url)
+        // Every refusal here keeps the link to the pull request, including an answer that cannot be read.
+        try {
+            gh.verifyRepo(repo)
+            val pr = gh.get(path)
+            val base = pr.getJSONObject("base")
+            if (pr.optString("state") != "open" || pr.getJSONObject("head").getString("sha") != u.head ||
+                base.getString("ref") != repo.defaultBranch || base.getJSONObject("repo").getLong("id") != repo.id)
+                throw Stop("The pull request changed since its checks passed. Look at it on GitHub.", u.url)
+        } catch (e: Stop) { throw Stop(e.message!!, u.url) }
+        catch (e: Exception) { throw Stop("Could not recheck the pull request. Open it on GitHub.", u.url) }
         val done = try { gh.obj("PUT", "$path/merge", JSONObject().put("sha", u.head)) }
-            catch (e: Stop) { throw e }
+            catch (e: Stop) { throw Stop(e.message!!, u.url) }
             catch (e: Exception) {
                 val merged = try { gh.get(path).optBoolean("merged") } catch (_: Exception) { false }
                 if (!merged) throw Stop("GitHub did not merge it. Open the pull request to see why.", u.url)
@@ -450,139 +478,11 @@ class Publisher(
         throw Stop("The checks are still running. The pull request is still open.", url)
     }
 
-    private fun tagCommit(repo: Repo, tag: String): String? =
-        gh.find("/repos/${repo.fullName}/git/ref/tags/${GitHub.path(tag)}")?.let { JSONObject(it).getJSONObject("object").getString("sha") }
-
-    private fun releasesUrl(repo: Repo) = "https://github.com/${repo.fullName}/releases"
-
-    /** Refuses a tag that already has a release, a draft or a git tag. */
-    private fun requireFreeTag(repo: Repo, t: String) {
-        val r = "/repos/${repo.fullName}"
-        val listUrl = releasesUrl(repo)
-        if (gh.find("$r/releases/tags/${GitHub.path(t)}") != null) throw ReleaseExists(t)
-        for (page in 1..20) {
-            val a = gh.getArray("$r/releases?per_page=100&page=$page")
-            if ((0 until a.length()).any { a.getJSONObject(it).getString("tag_name") == t })
-                throw Stop("A release draft for that tag already exists. Check it on GitHub before continuing.", listUrl)
-            if (a.length() < 100) break
-            if (page == 20) throw Stop("Could not confirm that the release tag is free.", listUrl)
-        }
-        if (tagCommit(repo, t) != null) throw Stop("The tag $t already exists. Use a new tag, or make this release on GitHub.", listUrl)
-    }
-
-    /** Checks a release and fixes the commit it will point at. Sends nothing that writes. */
-    fun prepareRelease(repo: Repo, tag: String, title: String, notes: String, files: List<Picked>): ReleasePlan {
-        val t = tag.trim()
-        if (t.isEmpty() || t.any { it <= ' ' || it in "~^:?*[\\" } || t.startsWith("-") || t.startsWith("/") || t.endsWith("/") || t.endsWith(".") || ".." in t)
-            throw Stop("Enter a tag such as v1.0, without spaces.")
-        val name = title.trim().ifEmpty { t }
-        check(listOf("Tag" to t, "Release title" to name, "Release notes" to notes), files)
-        rejectDuplicateNames(files)
-        if (files.any { f -> f.name.any { it.isWhitespace() } }) throw Stop("Release file names can't have spaces, because GitHub renames them. Rename the file and choose it again.")
-        val hashes = files.map { sha256(it.file) }
-        gh.verifyRepo(repo)
-        requireFreeTag(repo, t)
-        return ReleasePlan(repo, headOf(repo), t, name, notes, files, hashes)
-    }
-
-    /** Creates the reviewed draft release with its files and returns its page. The user publishes it on GitHub. */
-    fun release(plan: ReleasePlan, progress: (String) -> Unit): String {
-        val repo = plan.repo
-        val r = "/repos/${repo.fullName}"
-        val listUrl = releasesUrl(repo)
-        if (plan.files.map { sha256(it.file) } != plan.hashes) throw Stop("A staged file changed. Choose it again.")
-        check(listOf("Tag" to plan.tag, "Release title" to plan.name, "Release notes" to plan.notes), plan.files)
-        gh.verifyRepo(repo)
-        requireFreeTag(repo, plan.tag)
-        if (headOf(repo) != plan.base) throw Stop("${repo.defaultBranch} changed after your review. Review the release again.")
-        progress("Creating the release")
-        val draft = try { gh.obj("POST", "$r/releases", JSONObject().put("tag_name", plan.tag).put("name", plan.name)
-            .put("body", plan.notes).put("draft", true).put("target_commitish", plan.base)).also { it.getLong("id") } }
-        catch (e: Stop) { throw e }
-        catch (e: Exception) { throw Stop("Could not confirm whether GitHub created the draft. Check Releases before trying again.", listUrl) }
-        val id = draft.getLong("id")
-        // The draft's own page, only if GitHub gave one inside this repository.
-        val url = draft.optString("html_url").takeIf { it.startsWith("https://github.com/${repo.fullName}/releases/") } ?: listUrl
-        // From here the draft exists, so every failure keeps its link and says it may be partly filled.
-        try {
-            addAssets(repo, id, plan.files, url, progress)
-            return verifyDraft(plan, id, url)
-        } catch (e: Stop) {
-            if (e.url != null) throw e
-            throw Stop("${e.message} $PARTLY", url)
-        } catch (e: Exception) {
-            throw Stop("Something failed while filling the release. $PARTLY", url)
-        }
-    }
-
-    /**
-     * Stops filling a release that is no longer a draft. GitHub can't lock a draft, so a publish that lands
-     * during an upload can't be prevented. The user is told that before agreeing.
-     */
-    private fun requireStillDraft(repo: Repo, id: Long, url: String) {
-        val draft = try { gh.get("/repos/${repo.fullName}/releases/$id").getBoolean("draft") }
-        catch (e: Stop) { throw Stop("${e.message} $PARTLY", url) }
-        catch (e: Exception) { throw Stop("Could not confirm the release is still a draft, so nothing more was sent. $PARTLY", url) }
-        if (!draft) throw Stop(PUBLISHED_EARLY, url)
-    }
-
-    /** Reads the draft back from GitHub and returns its page. Anything missing, changed or unclear means it is not ready. */
-    private fun verifyDraft(plan: ReleasePlan, id: Long, url: String): String {
-        val stopped = "GitHub's draft doesn't match what you reviewed, so don't publish it yet. Check it on GitHub."
-        val r = "/repos/${plan.repo.fullName}"
-        val listed = try {
-            val assets = gh.getArray("$r/releases/$id/assets?per_page=100")
-            (0 until assets.length()).map { assets.getJSONObject(it) }.map {
-                listOf(it.getString("name"), it.optString("state"), it.optLong("size", -1).toString(), it.optString("digest"))
-            }.sortedBy { it[0] }
-        } catch (e: Stop) { throw e }
-        catch (e: Exception) { null }
-        // Read after the files, so a publish that happened meanwhile is seen even if the file list could not be read.
-        val d = try { gh.get("$r/releases/$id") }
-            catch (e: Stop) { throw e }
-            catch (e: Exception) { throw Stop(stopped, url) }
-        val page = d.optString("html_url").takeIf { it.startsWith("https://github.com/${plan.repo.fullName}/releases/") } ?: url
-        if (!d.optBoolean("draft", true)) throw Stop(PUBLISHED_EARLY, page)
-        val wanted = plan.files.mapIndexed { i, f -> listOf(f.name, "uploaded", f.size.toString(), "sha256:" + plan.hashes[i]) }.sortedBy { it[0] }
-        fun text(s: String) = s.replace("\r\n", "\n").trimEnd()
-        val same = try {
-            d.getBoolean("draft") && d.getString("tag_name") == plan.tag && d.getString("target_commitish") == plan.base &&
-                d.getString("name") == plan.name && text(if (d.isNull("body")) "" else d.getString("body")) == text(plan.notes) &&
-                listed == wanted && tagCommit(plan.repo, plan.tag).let { it == null || it == plan.base }
-        } catch (e: Stop) { throw e }
-        catch (e: Exception) { false }
-        if (!same) throw Stop(stopped, page)
-        return page
-    }
-
-    private fun rejectDuplicateNames(files: List<Picked>) {
-        if (files.map { it.name }.toSet().size != files.size) throw Stop("Two of the files have the same name.")
-    }
-
-    /** Fills a draft. Each file is sent once; [verifyDraft] decides what really arrived. */
-    private fun addAssets(repo: Repo, id: Long, files: List<Picked>, url: String, progress: (String) -> Unit) {
-        for (file in files) {
-            gh.verifyRepo(repo)
-            requireStillDraft(repo, id, url)
-            progress("Uploading ${file.name}")
-            // Stop at the first failure. Nothing is retried, since the file may have arrived even so.
-            try { gh.uploadAsset(repo.fullName, id, file.name, file.file) }
-            catch (e: Exception) {
-                val why = if (e is Stop || e is ApiError) " ${e.message}" else " The connection failed."
-                throw Stop("Uploading ${file.name} did not finish.$why $PARTLY", url)
-            }
-        }
-    }
-
     companion object {
         const val NO_WORKFLOW_PERMISSION = "GitHub refused the workflow file. Approve the Workflows permission for RepoUploader on GitHub, or use a token that has it."
-        const val PARTLY = "The release may be only partly filled. Check it on GitHub before publishing."
-        const val PUBLISHED_EARLY = "This release was published while it was being filled. Check it on GitHub now."
         const val POLL = 5_000L
         const val MIN_WAIT = 20_000L
         const val NO_CHECKS_AFTER = 60_000L
         const val CHECK_LIMIT = 30 * 60_000L
     }
 }
-
-class ReleaseExists(val tag: String) : Exception("A release for $tag already exists.")
