@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -126,7 +127,7 @@ fun BlockedCard(m: Model, draft: BlockedSettings, change: (BlockedSettings) -> U
 
 @Composable
 fun SetupScreen(m: Model) {
-    Page("Set up", null, pinned = { BigButton("Sign in with GitHub") { m.startSignIn() } }) {
+    Page("Set up", null, action = { BigButton("Sign in with GitHub") { m.startSignIn() } }) {
         Card("GitHub account") { Text("Sign in once and approve RepoUploader. Then choose your repositories from a list.", style = T.Body) }
         BlockedCard(m, m.blocked) { m.saveBlocked(it) }
         Press(Modifier.fillMaxWidth().height(48.dp), onClick = { m.open(Screen.TOKEN) }) { Text("Use a token instead", style = T.Button.copy(color = C.AccentText)) }
@@ -136,7 +137,7 @@ fun SetupScreen(m: Model) {
 @Composable
 fun TokenScreen(m: Model) {
     var token by remember { mutableStateOf("") }
-    Page("Token and blocked words", { m.back() }, pinned = { BigButton(if (m.signingIn) "Checking..." else "Sign in", token.isNotBlank() && !m.signingIn) { m.useToken(token) } }) {
+    Page("Token and blocked words", { m.back() }, action = { BigButton(if (m.signingIn) "Checking..." else "Sign in", token.isNotBlank() && !m.signingIn) { m.useToken(token) } }) {
         Card("GitHub token") {
             Text("A token that can change the repositories you publish to: contents and pull requests, plus read access to Actions, checks and statuses. It is stored encrypted on this phone.", style = T.Body)
             Spacer(Modifier.height(10.dp))
@@ -151,7 +152,7 @@ fun TokenScreen(m: Model) {
 fun CodeScreen(m: Model) {
     val context = LocalContext.current
     val code = m.code
-    Page("Sign in", { m.back() }, pinned = {
+    Page("Sign in", { m.back() }, action = {
         if (m.signInError != null) BigButton("Get a new code") { m.back(); m.startSignIn() }
         else BigButton("Waiting for approval\u2026", enabled = false) {}
     }) {
@@ -177,7 +178,7 @@ fun CodeScreen(m: Model) {
 fun AccountScreen(m: Model) {
     val context = LocalContext.current
     // Changes are kept as they are made, so importing a list never drops words added a moment before.
-    Page("Account and blocked words", { m.back() }, pinned = { BigButton("Save") { m.back() } }) {
+    Page("Account and blocked words", { m.back() }, action = { BigButton("Save") { m.back() } }) {
         Card("GitHub account") {
             Text("Signed in as ${m.session?.login.orEmpty()}", style = T.Caption)
             Spacer(Modifier.height(10.dp))
@@ -186,23 +187,22 @@ fun AccountScreen(m: Model) {
             }
             Spacer(Modifier.height(8.dp))
             var leaving by remember { mutableStateOf(false) }
-            SmallButton("Sign out", Modifier.fillMaxWidth(), color = C.Danger, enabled = !m.busy) { leaving = true }
+            // Button and confirmation match Listen Later's.
+            Press(Modifier.fillMaxWidth().heightIn(min = 48.dp), !m.busy, onClick = { leaving = true }, fill = Modifier.background(C.RaisedBrush)) {
+                Text("Sign out", style = T.Button.copy(color = C.Danger, fontWeight = FontWeight.SemiBold))
+            }
+            val tap = rememberTap()
             if (leaving) AlertDialog(
                 onDismissRequest = { leaving = false },
-                containerColor = C.Surface, shape = RoundedCornerShape(22.dp),
-                title = { Text("Sign out?", style = T.Heading) },
-                text = {
-                    Column {
-                        Text("You will have to sign in with GitHub again before you can upload.", style = T.Body.copy(color = C.Muted))
-                        Spacer(Modifier.height(14.dp))
-                        Press(Modifier.fillMaxWidth().heightIn(min = 48.dp), !m.busy, onClick = { leaving = false; m.signOut() }, fill = Modifier.background(C.ErrorRed)) {
-                            Text("Sign out", style = T.Button.copy(color = C.OnAccent))
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        DialogButton("Cancel") { leaving = false }
-                    }
+                containerColor = C.Raised,
+                title = { Text("Sign out?", color = C.Text) },
+                text = { Text("You will have to sign in with GitHub again before you can upload.", color = C.Muted) },
+                confirmButton = {
+                    TextButton(enabled = !m.busy, onClick = { tap(); leaving = false; m.signOut() }) { Text("Sign out", color = C.lighten(C.Accent, 0.3f)) }
                 },
-                confirmButton = {},
+                dismissButton = {
+                    TextButton({ tap(); leaving = false }) { Text("Cancel", color = C.Muted) }
+                },
             )
         }
         BlockedCard(m, m.blocked) { m.saveBlocked(it) }
@@ -270,7 +270,7 @@ fun FolderSheet(m: Model) {
             SmallButton("Add", Modifier.width(72.dp), enabled = typed.isNotBlank()) { at = Paths.join(at, typed.trim().trim('/')); typed = "" }
         }
         Spacer(Modifier.height(8.dp))
-        Field(m.branch, { m.branch = it }, "Branch name (blank: made for you)")
+        Field(m.branch, { m.typeBranch(it) }, "Branch name (blank: made for you)")
         Spacer(Modifier.height(8.dp))
         SmallButton("Use this folder", Modifier.fillMaxWidth(), accent = true) { m.setTargetFolder(at) }
         Spacer(Modifier.height(8.dp))

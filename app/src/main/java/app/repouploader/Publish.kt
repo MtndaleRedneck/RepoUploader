@@ -29,7 +29,15 @@ data class PublishPlan(val repo: Repo, val base: String, val folder: String, val
 }
 
 /** A pull request whose checks passed, ready for the user to merge. */
-data class Uploaded(val message: String, val url: String, val repo: Repo, val number: Int, val head: String)
+data class Uploaded(val message: String, val url: String, val repo: Repo, val number: Int, val head: String, val branch: String = "")
+
+/** A check or workflow ran and did not pass. */
+class ChecksFailed(message: String, url: String) : Stop(message, url)
+
+/** What the push to the default branch started, kept apart from whether the merge itself worked. */
+enum class RunState { PASSED, FAILED, CANCELLED, RUNNING, NONE, UNREAD }
+data class Run(val name: String, val state: RunState, val url: String)
+data class After(val state: RunState, val runs: List<Run> = emptyList(), val release: String? = null)
 
 class BlockedFound(val hits: List<Hit>) : Exception("Blocked words found")
 
@@ -236,7 +244,8 @@ class Publisher(
     }
 
     /** Open a PR against the reviewed base. Never modify the target branch through the refs API. */
-    fun upload(plan: PublishPlan, progress: (Step, String) -> Unit): Uploaded {
+    /** [wrote] is told each time something now exists on GitHub, with its link. */
+    fun upload(plan: PublishPlan, wrote: (String) -> Unit = {}, progress: (Step, String) -> Unit): Uploaded {
         val repo = plan.repo
         val r = "/repos/${repo.fullName}"
         if (plan.files.any { blobSha(it.picked.file) != it.blob }) throw Stop("A staged file changed. Choose it again.")
@@ -287,6 +296,7 @@ class Publisher(
             }
             if (actual != pushed) throw Stop("Could not confirm that GitHub created the upload branch. Check GitHub before trying again.", branchUrl)
         }
+        wrote(branchUrl)
         verifyBase(branchUrl)
         // A workflow file may run as soon as it lands and add its own commit. Wait for it before the pull request.
         val head = if (plan.workflow) afterWorkflow(plan, branch, pushed, expected, progress) else pushed
@@ -303,6 +313,7 @@ class Publisher(
         if (number <= 0) throw Stop("Could not confirm the pull request. Check GitHub.", branchUrl)
         journal?.save(key, "pull/$number")
         val url = "https://github.com/${repo.fullName}/pull/$number"
+        wrote(url)
         fun verifyPr(p: JSONObject) {
             val b = p.getJSONObject("base")
             val h = p.getJSONObject("head")
@@ -317,7 +328,7 @@ class Publisher(
             verifyPr(gh.get("$r/pulls/$number"))
         } catch (e: Stop) { throw if (e.url != null) e else Stop(e.message!!, url) }
         catch (e: Exception) { throw Stop("Could not recheck the pull request. Open it on GitHub.", url) }
-        return Uploaded("Checks passed. ${changed(repo, plan.base, head)}", url, repo, number, head)
+        return Uploaded("Checks passed. ${changed(repo, plan.base, head)}", url, repo, number, head, branch)
     }
 
     private fun changed(repo: Repo, base: String, head: String): String = try {
@@ -341,7 +352,7 @@ class Publisher(
             for (run in runs) {
                 if (run.optString("status") != "completed") pending = true
                 else if (run.optString("conclusion") !in setOf("success", "neutral", "skipped"))
-                    throw Stop("The workflow did not pass. No pull request was opened.", actions)
+                    throw ChecksFailed("The workflow did not pass. No pull request was opened.", actions)
             }
             val elapsed = now() - started
             // Another workflow passing says nothing about an uploaded one, so each is matched by its own file.
@@ -365,6 +376,10 @@ class Publisher(
         return head
     }
 
+    /** The commit the last [merge] put on the default branch, when GitHub said. */
+    var mergeSha: String? = null
+        private set
+
     /** Merges the pull request, only if it still points at the commit whose checks passed. */
     fun merge(u: Uploaded): String {
         val repo = u.repo
@@ -382,12 +397,91 @@ class Publisher(
         val done = try { gh.obj("PUT", "$path/merge", JSONObject().put("sha", u.head)) }
             catch (e: Stop) { throw Stop(e.message!!, u.url) }
             catch (e: Exception) {
-                val merged = try { gh.get(path).optBoolean("merged") } catch (_: Exception) { false }
-                if (!merged) throw Stop("GitHub did not merge it. Open the pull request to see why.", u.url)
+                val now = try { gh.get(path) } catch (_: Exception) { null }
+                if (now?.optBoolean("merged") != true) throw Stop("GitHub did not merge it. Open the pull request to see why.", u.url)
+                mergeSha = now.optString("merge_commit_sha").ifEmpty { null }
                 return "Merged into ${repo.defaultBranch}."
             }
         if (!done.optBoolean("merged")) throw Stop("GitHub did not merge it. Open the pull request to see why.", u.url)
+        mergeSha = done.optString("sha").ifEmpty { null }
         return "Merged into ${repo.defaultBranch}."
+    }
+
+    /** Is [branch] already on GitHub? The name passes the blocked words before it is sent. */
+    fun branchExists(repo: Repo, branch: String): Boolean {
+        check(listOf("Branch name" to branch), emptyList())
+        return gh.find("/repos/${repo.fullName}/git/ref/heads/${GitHub.path(branch)}") != null
+    }
+
+    /**
+     * Follows the push runs of the merge commit [sha] on the default branch, for a bounded time. Only reads.
+     * [report] gets each change; returns the last word.
+     */
+    fun follow(repo: Repo, sha: String, alive: () -> Boolean, report: (After) -> Unit): After {
+        val r = "/repos/${repo.fullName}"
+        val started = now()
+        var settled = 0
+        var errors = 0
+        var last = After(RunState.NONE)
+        while (alive()) {
+            try {
+                val runs = checkPages("$r/actions/runs?head_sha=$sha&event=push", "workflow_runs")
+                    .filter { it.optString("head_sha") == sha && it.optString("head_branch") == repo.defaultBranch && it.optString("event") == "push" }
+                    .map { run ->
+                        val state = if (run.optString("status") != "completed") RunState.RUNNING else when (run.optString("conclusion")) {
+                            "success", "neutral", "skipped" -> RunState.PASSED
+                            "cancelled" -> RunState.CANCELLED
+                            else -> RunState.FAILED
+                        }
+                        Run(run.optString("name").ifEmpty { "Workflow" }, state, run.optString("html_url").takeIf { it.startsWith("https://github.com/${repo.fullName}/") }
+                            ?: "https://github.com/${repo.fullName}/actions")
+                    }
+                errors = 0
+                val state = listOf(RunState.RUNNING, RunState.FAILED, RunState.CANCELLED, RunState.PASSED).firstOrNull { s -> runs.any { it.state == s } } ?: RunState.NONE
+                last = After(state, runs)
+                if (runs.isNotEmpty() && state != RunState.RUNNING) {
+                    if (++settled >= 2 && now() - started >= MIN_WAIT) break
+                } else settled = 0
+                if (runs.isEmpty() && now() - started >= NO_CHECKS_AFTER) break
+                if (runs.isNotEmpty()) report(last.copy(state = RunState.RUNNING))
+            } catch (e: Exception) {
+                if (++errors >= 3) return After(RunState.UNREAD, last.runs)
+            }
+            if (now() - started >= FOLLOW_LIMIT) break
+            pause(POLL)
+        }
+        return if (alive() && last.runs.isNotEmpty()) last.copy(release = releaseAt(repo, sha)) else last
+    }
+
+    /** A published release whose tag resolves to [sha]. Says nothing about which run made it. */
+    private fun releaseAt(repo: Repo, sha: String): String? = try {
+        val r = "/repos/${repo.fullName}"
+        val list = gh.getArray("$r/releases?per_page=5")
+        (0 until list.length()).map { list.getJSONObject(it) }.filter { !it.optBoolean("draft", true) }.firstOrNull { release ->
+            var target = gh.get("$r/git/ref/tags/${GitHub.path(release.getString("tag_name"))}").getJSONObject("object")
+            if (target.optString("type") == "tag") target = gh.get("$r/git/tags/${target.getString("sha")}").getJSONObject("object")
+            target.getString("sha") == sha
+        }?.let { it.optString("name").ifEmpty { it.getString("tag_name") } }
+    } catch (e: Exception) { null }
+
+    /**
+     * Deletes the branch this upload created, after its merge. Refused unless it still points at the merged commit
+     * and no open pull request uses it. GitHub offers no way to do the check and the delete as one step.
+     */
+    fun deleteBranch(u: Uploaded) {
+        val repo = u.repo
+        val r = "/repos/${repo.fullName}"
+        gh.verifyRepo(repo)
+        if (u.branch.isEmpty() || u.branch == repo.defaultBranch) throw Stop("That branch is not deleted from here.", u.url)
+        val pr = gh.get("$r/pulls/${u.number}")
+        if (!pr.optBoolean("merged")) throw Stop("The pull request is not merged, so the branch was kept.", u.url)
+        val ref = gh.find("$r/git/ref/heads/${GitHub.path(u.branch)}") ?: return
+        if (JSONObject(ref).getJSONObject("object").getString("sha") != u.head) throw Stop("The branch has new commits, so it was kept.", u.url)
+        val owner = repo.fullName.substringBefore('/')
+        if (gh.getArray("$r/pulls?state=open&head=${GitHub.seg("$owner:${u.branch}")}").length() > 0 ||
+            gh.getArray("$r/pulls?state=open&base=${GitHub.seg(u.branch)}").length() > 0)
+            throw Stop("An open pull request uses this branch, so it was kept.", u.url)
+        gh.call("DELETE", "$r/git/refs/heads/${GitHub.path(u.branch)}")
     }
 
     /** Read all pages, refusing incomplete, capped, unscoped or inconsistent results. */
@@ -452,7 +546,7 @@ class Publisher(
                     else when (c.getString("conclusion")) {
                         "success" -> positive++
                         "neutral", "skipped" -> Unit
-                        else -> throw Stop("A check did not pass. The pull request is still open.", url)
+                        else -> throw ChecksFailed("A check did not pass. The pull request is still open.", url)
                     }
                 }
                 val passed = checks.filter { it.optString("conclusion") == "success" }.map { it.optString("name") }.toSet() +
@@ -462,7 +556,7 @@ class Publisher(
                 for (c in statuses) when (c.getString("state")) {
                     "success" -> positive++
                     "pending" -> pending = true
-                    "error", "failure" -> throw Stop("A commit status did not pass. The pull request is still open.", url)
+                    "error", "failure" -> throw ChecksFailed("A commit status did not pass. The pull request is still open.", url)
                     else -> throw CheckEvidence()
                 }
                 val elapsed = now() - started
@@ -484,5 +578,6 @@ class Publisher(
         const val MIN_WAIT = 20_000L
         const val NO_CHECKS_AFTER = 60_000L
         const val CHECK_LIMIT = 30 * 60_000L
+        const val FOLLOW_LIMIT = 10 * 60_000L
     }
 }

@@ -27,11 +27,19 @@ object WorkflowFile {
         else -> null
     }
 
-    /** The one branch the file runs for, when it names exactly one that is not a pattern or the default branch. */
-    fun branch(text: String, defaultBranch: String): String? {
-        val push = (read(text)?.get("on") as? Map<*, *>)?.get("push") as? Map<*, *>
-        return names(push?.get("branches"))?.singleOrNull()
-            ?.takeIf { b -> b != defaultBranch && b.none { it in "*?![" } }
+    /**
+     * The branch to upload on: the one plain name in the push list other than the default branch, and only when
+     * pushing [paths] to it would start the file. Nothing is suggested from a list with a "!" line or from comments.
+     */
+    fun branch(text: String, defaultBranch: String, paths: List<String> = emptyList()): String? {
+        val push = (read(text)?.get("on") as? Map<*, *>)?.get("push") as? Map<*, *> ?: return null
+        val listed = names(push["branches"]) ?: return null
+        if (listed.any { it.startsWith("!") }) return null
+        val one = listed.filter { b -> b != defaultBranch && b.none { it in "*?+![]\\" } }.distinct().singleOrNull() ?: return null
+        val valid = try { Paths.branch(one, defaultBranch) == one } catch (e: Stop) { false }
+        if (!valid) return null
+        // Without the file's path the path filters cannot be judged, so they are left to the caller.
+        return one.takeIf { paths.isEmpty() || runsOnPush(text, one, paths) }
     }
 
     /**

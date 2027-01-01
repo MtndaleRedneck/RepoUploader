@@ -28,6 +28,7 @@ class App : Application() {
         super.onCreate()
         model = Model(this, Store(this, KeystoreSealer()), OkTransport())
         model.onTask = { before, now -> UploadService.update(this, before, now) }
+        model.onFollowed = { UploadService.followed(this, it) }
     }
 }
 
@@ -133,6 +134,61 @@ class Model(
         private set(value) { val before = current; current = value; onTask?.invoke(before, value) }
     /** New branch name. Blank means the app makes one. */
     var branch by mutableStateOf("")
+        private set
+    /** The user wrote [branch], so nothing read from a file replaces it. */
+    var branchTyped by mutableStateOf(false)
+        private set
+    private var suggested by mutableStateOf<String?>(null)
+    private var workflowText: String? = null
+    /** The branch name is already taken on GitHub. */
+    var branchInUse by mutableStateOf(false)
+        private set
+    fun typeBranch(name: String) {
+        if (busy) return
+        branch = name
+        branchTyped = name.isNotBlank()
+        branchInUse = false
+    }
+    /** Set when this file would not run from the branch chosen, but would from the one named here. */
+    val otherBranch: String? get() {
+        val to = suggested ?: return null
+        val text = workflowText ?: return null
+        val file = files.singleOrNull() ?: return null
+        val now = branch.trim().ifEmpty { "repouploader/new" }
+        return to.takeIf { now != to && !WorkflowFile.runsOnPush(text, now, listOf(Paths.join(folder, file.name))) }
+    }
+    val branchSource: String get() = when {
+        branchTyped -> "Branch name, typed by you"
+        branch.isBlank() -> "Branch name blank: RepoUpload will make one"
+        else -> "Branch name, from the workflow"
+    }
+    fun useOtherBranch() {
+        val to = suggested ?: return
+        if (busy) return
+        branch = to; branchTyped = false
+        refreshPreview()
+    }
+    /** What ran on the default branch after the last merge. Null when nothing is being shown. */
+    var after by mutableStateOf<After?>(null)
+        private set
+    var following by mutableStateOf(false)
+        private set
+    /** Told once when following ends, so a notification can say how it went. */
+    var onFollowed: ((After?) -> Unit)? = null
+    /** The merged upload whose branch can still be deleted. */
+    var leftover by mutableStateOf<Uploaded?>(null)
+        private set
+    var leftoverNote by mutableStateOf<String?>(null)
+        private set
+    private var followId = 0
+    private var followJob: Job? = null
+    private fun stopFollowing() {
+        followId++
+        followJob?.cancel()
+        val was = following
+        following = false; after = null; leftover = null; leftoverNote = null
+        if (was) onFollowed?.invoke(null)
+    }
     var workflowFile by mutableStateOf(false)
         private set
     /** The last upload stopped only because its branch name is in use. */
@@ -316,6 +372,7 @@ class Model(
         signInJob?.cancel()
         synchronized(accountLock) { generation++; store.forgetAccount() }
         session = null
+        stopFollowing()
         clearDraft()
         repos = emptyList(); repo = null; folder = ""; pins = emptySet(); recent = emptyList()
         reset(Screen.SETUP)
@@ -354,6 +411,7 @@ class Model(
         store.lastRepo = r.fullName
         folder = ""
         folderPicked = false
+        stopFollowing()
         task = Task.Idle
         mergeable = null; merged = false
         aimWorkflow()
@@ -413,7 +471,8 @@ class Model(
         previewJob?.cancel(); copyJob?.cancel()
         stagingDir?.deleteRecursively(); stagingDir = null
         picked.clear(); shared = false; task = Task.Idle
-        mergeable = null; merged = false; branch = ""; folderPicked = false
+        mergeable = null; merged = false; branch = ""; branchTyped = false; folderPicked = false
+        stopFollowing(); suggested = null; workflowText = null
         folder = ""
         workflowFile = false
         approved = null; preview = null; previewError = null; hits = emptyList(); checked = false
@@ -467,9 +526,12 @@ class Model(
         val f = files.singleOrNull()
         val text = f?.takeIf { it.size <= 1024 * 1024 }?.file?.readText()
         workflowFile = f != null && text != null && WorkflowFile.looksLike(f.name, text)
+        workflowText = null; suggested = null
         if (!workflowFile) return
         folder = WorkflowFile.FOLDER
-        branch = WorkflowFile.branch(text!!, repo?.defaultBranch ?: "main").orEmpty()
+        workflowText = text
+        suggested = WorkflowFile.branch(text!!, repo?.defaultBranch ?: "main", listOf(Paths.join(folder, f!!.name)))
+        if (!branchTyped) branch = suggested.orEmpty()
     }
 
     // --- preview
@@ -479,6 +541,7 @@ class Model(
         // A fresh plan is always shown before it can be uploaded. A pull request still waiting to be merged stays.
         if (task is Task.Failed && mergeable == null) task = Task.Idle
         branchTaken = false
+        branchInUse = false
         approved = null; preview = null; previewError = null; hits = emptyList(); checked = false
         val r = repo ?: return
         val account = session ?: return
@@ -489,6 +552,7 @@ class Model(
         val settings = blocked
         val epoch = generation
         val pub = publisher(epoch, account, settings)
+        val wanted = branch.trim()
         previewJob = scope.launch {
             try {
                 val (plan, shown) = withContext(io) {
@@ -501,6 +565,9 @@ class Model(
                 approved = plan
                 preview = shown
                 checked = settings.on
+                // Only a hint: the upload checks again before it writes anything.
+                branchInUse = wanted.isNotEmpty() && try { withContext(io) { Paths.branch(wanted, r.defaultBranch); pub.branchExists(r, wanted) } }
+                    catch (e: CancellationException) { throw e } catch (e: Exception) { false }
             } catch (e: CancellationException) { throw e }
             catch (e: BlockedFound) { hits = e.hits; checked = true }
             catch (e: Exception) { previewError = message(e) }
@@ -543,12 +610,13 @@ class Model(
         else -> Task.Failed(message(e), null)
     }
 
-    private fun run(block: (progress: (Step?, String) -> Unit) -> Pair<String, String>, link: String = "View on GitHub", after: () -> Unit = {}) {
+    private fun run(block: (progress: (Step?, String) -> Unit) -> Pair<String, String>, link: String = "View on GitHub", after: () -> Unit = {}, failedAfter: () -> Unit = {}) {
         if (busy || staging) return
         val id = ++runId
         val epoch = generation
         note = null
         branchTaken = false
+        stopFollowing()
         startedAt = now()
         expected = repo?.let { store.duration(it.fullName) } ?: 0L
         task = Task.Running(null, "Starting")
@@ -558,7 +626,7 @@ class Model(
                 if (epoch == generation) after()
                 Task.Done(done.first, done.second, link)
             } catch (e: CancellationException) { throw e
-            } catch (e: Exception) { failed(e) }
+            } catch (e: Exception) { if (epoch == generation) failedAfter(); failed(e) }
             if (epoch == generation) task = result
         }
     }
@@ -580,20 +648,31 @@ class Model(
         var waiting: Uploaded? = null
         var done = false
         val began = now()
+        var written: String? = null
+        var failure: Exception? = null
+        val names = names()
+        val rulesAtTap = rulesRevision
         run({ progress ->
-            val u = pub.upload(plan.copy(branch = named)) { s, m -> progress(s, m) }
+            val u = try { pub.upload(plan.copy(branch = named), { written = it }) { s, m -> progress(s, m) } }
+                catch (e: Exception) { failure = e; throw e }
             waiting = u
             progress(Step.MERGE, "Merging")
             val message = try { pub.merge(u).also { done = true } + " " + u.message.removePrefix("Checks passed. ") }
                 catch (e: Stop) { "Checks passed, but it was not merged. ${e.message}" }
             message to u.url
-        }, "Open pull request", {
+        }, "View pull request", {
             merged = done; mergeable = if (done) null else waiting
             if (done) {
                 val took = now() - began
                 store.setDuration(plan.repo.fullName, took)
                 landed(plan.repo, waiting!!.url, ", in ${(took + 999) / 1000} sec")
-            }
+                merged(waiting!!, pub, epoch)
+            } else record(names, plan.repo, waiting!!.url, End.OPEN)
+        }, {
+            // Only uploads that left something on GitHub are listed, and never the words that stopped one.
+            val url = written
+            if (url != null && rulesAtTap == rulesRevision) record(names, plan.repo, url,
+                if (failure is ChecksFailed) End.FAILED else if ("/pull/" in url) End.OPEN else End.UNKNOWN)
         })
     }
 
@@ -602,15 +681,58 @@ class Model(
         val account = session ?: return
         if (u.repo != repo) return
         val pub = publisher(generation, account, blocked)
-        run({ progress -> progress(Step.MERGE, "Merging"); pub.merge(u) to u.url }, "Open pull request", { mergeable = null; merged = true; landed(u.repo, u.url, "") })
+        val epoch = generation
+        run({ progress -> progress(Step.MERGE, "Merging"); pub.merge(u) to u.url }, "View pull request", { mergeable = null; merged = true; landed(u.repo, u.url, ""); merged(u, pub, epoch) })
+    }
+
+    /** After a merge: offer to delete the branch, and watch what the merge started without blocking the next upload. */
+    private fun merged(u: Uploaded, pub: Publisher, epoch: Long) {
+        leftover = u.takeIf { it.branch.isNotEmpty() }
+        val sha = pub.mergeSha
+        if (sha == null) { after = After(RunState.UNREAD); return }
+        val id = ++followId
+        following = true
+        after = After(RunState.RUNNING)
+        followJob = scope.launch {
+            val end = try {
+                withContext(io) { pub.follow(u.repo, sha, { id == followId && epoch == generation }) { a -> scope.launch { if (id == followId && following) after = a } } }
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) { After(RunState.UNREAD) }
+            if (id != followId || epoch != generation) return@launch
+            after = end
+            following = false
+            onFollowed?.invoke(end)
+        }
+    }
+
+    fun deleteBranch() {
+        val u = leftover ?: return
+        val account = session ?: return
+        if (busy) return
+        val pub = publisher(generation, account, blocked)
+        val id = followId
+        leftover = null
+        leftoverNote = "Deleting the branch\u2026"
+        scope.launch {
+            val said = try { withContext(io) { pub.deleteBranch(u) }; "Branch ${u.branch} is deleted." }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { message(e) }
+            if (id == followId) leftoverNote = said
+        }
+    }
+
+    private fun names() = files.firstOrNull()?.name.orEmpty() + if (files.size > 1) " and ${files.size - 1} more" else ""
+
+    private fun record(name: String, r: Repo, url: String, end: End) {
+        if (name.isEmpty()) return
+        recent = (listOf(Recent(name, r.name, url, now(), end)) + recent.filter { it.url != url }).take(3)
+        store.recent = recent
     }
 
     /** Records a merged upload: the line under "Uploaded" and the recent list. */
     private fun landed(r: Repo, url: String, time: String) {
         val first = files.firstOrNull()?.name ?: return
-        val name = first + if (files.size > 1) " and ${files.size - 1} more" else ""
-        recent = (listOf(Recent(name, r.name, url, now())) + recent).take(3)
-        store.recent = recent
+        record(names(), r, url, End.MERGED)
         val where = if (files.size > 1) "${files.size} files" else approved?.files?.singleOrNull()?.path ?: first
         receipt = "$where on ${r.defaultBranch}$time"
     }

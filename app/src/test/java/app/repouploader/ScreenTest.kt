@@ -159,12 +159,12 @@ class ScreenTest {
         val m = model(true, BlockedSettings(true, listOf("Anytown")))
         share(m, "notes.txt", "hello\n")
         m.pop = Pop.NONE; idle()
-        m.branch = "anytown-fix"
+        m.typeBranch("anytown-fix")
         m.publish()
         for (i in 0 until 100) { if (m.task is Task.Failed) break; Thread.sleep(100); idle() }
         assertTrue(m.task.toString(), m.task is Task.Failed && m.hits.isNotEmpty())
         shoot(m, "blocked-branch")
-        m.branch = "fix"
+        m.typeBranch("fix")
         m.setTargetFolder(m.folder); idle()
         assertTrue(m.hits.isEmpty() && m.task is Task.Idle && m.approved != null)
     }

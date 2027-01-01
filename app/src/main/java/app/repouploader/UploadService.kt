@@ -89,6 +89,23 @@ class UploadService : Service() {
             try { c.startForegroundService(Intent(c, UploadService::class.java)) } catch (_: IllegalStateException) {}
         }
 
+        /** How the runs after a merge went. Null means the watch was dropped. No file or repository names. */
+        fun followed(c: Context, after: After?) {
+            // The service stayed up for the watch; it ends with it.
+            active?.let { it.stopForeground(STOP_FOREGROUND_REMOVE); it.stopSelf() }
+            manager(c).cancel(ONGOING)
+            if (after == null) return
+            val text = when (after.state) {
+                RunState.PASSED -> "The runs after the merge passed."
+                RunState.FAILED -> "A run after the merge failed."
+                RunState.CANCELLED -> "A run after the merge was cancelled."
+                RunState.RUNNING -> "Runs after the merge are still going."
+                RunState.NONE -> "No run seen after the merge."
+                RunState.UNREAD -> "Couldn't read the runs after the merge."
+            }
+            manager(c).notify(RESULT, build(c, "Uploaded", text, ongoing = false))
+        }
+
         /** Called on every change of the current task. */
         fun update(c: Context, before: Task, now: Task) {
             if (now is Task.Running) {
@@ -100,12 +117,18 @@ class UploadService : Service() {
             if (now is Task.Idle) manager(c).cancel(RESULT)
             if (before !is Task.Running) return
             // A start still on its way sees that the work is over and stops itself.
-            active?.let { it.stopForeground(STOP_FOREGROUND_REMOVE); it.stopSelf() }
-            manager(c).cancel(ONGOING)
+            // After a merge the service stays up while the runs on the default branch are watched.
+            if (now is Task.Done && (c.applicationContext as App).model.following)
+                manager(c).notify(ONGOING, build(c, "Uploaded", "Checking what runs after the merge", ongoing = true))
+            else {
+                active?.let { it.stopForeground(STOP_FOREGROUND_REMOVE); it.stopSelf() }
+                manager(c).cancel(ONGOING)
+            }
             when (now) {
                 is Task.Done -> {
                     // Checks can pass and the merge still be refused: that is not "Uploaded".
-                    val merged = (c.applicationContext as App).model.merged
+                    val model = (c.applicationContext as App).model
+                    val merged = model.merged
                     manager(c).notify(RESULT, build(c, if (merged) "Uploaded" else "Not merged yet", if (merged) "Open RepoUpload to see it." else "Open RepoUpload to finish.", ongoing = false))
                 }
                 is Task.Failed -> manager(c).notify(RESULT, build(c, "Upload stopped", "Open RepoUpload to see why.", ongoing = false))

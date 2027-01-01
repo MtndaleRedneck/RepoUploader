@@ -41,7 +41,7 @@ fun MainScreen(m: Model) {
     Page(
         "RepoUpload", null,
         trailing = { HeaderTile(Glyph.GEAR, "Settings") { m.open(Screen.SETTINGS) } },
-        pinned = {
+        action = {
             if (m.task is Task.Done && m.merged) BigButton("Choose another file") { pick.launch(arrayOf("*/*")) }
             else BigButton(
                 if (m.busy) "Uploading\u2026" else "Upload",
@@ -85,10 +85,11 @@ fun MainScreen(m: Model) {
                     val replaces = list.any { it.replaces }
                     val what = list.singleOrNull()?.path ?: "${list.size} files"
                     Text("Tap Upload to " + (if (replaces) "replace" else "add") + " $what on ${repo.fullName} (${repo.defaultBranch}).", style = T.Body, modifier = Modifier.destination(m))
-                    if (m.branch.isNotBlank()) Text("It goes through a new branch named ${m.branch.trim()}.", style = T.Caption, modifier = Modifier.destination(m))
+                    if (m.branch.isNotBlank() && !m.workflowFile) Text("It goes through a new branch named ${m.branch.trim()}.", style = T.Caption, modifier = Modifier.destination(m))
                     Text("It opens a pull request, waits for the checks, then merges. You can leave the app while it works.", style = T.Caption)
                 }
             }
+            if (repo != null && m.workflowFile && showPlan && m.hits.isEmpty()) BranchBox(m)
         }
         val toWorkflows = m.approved?.workflow == true ||
             (m.files.isNotEmpty() && "${m.folder}/".startsWith("${WorkflowFile.FOLDER}/", true))
@@ -113,8 +114,12 @@ fun MainScreen(m: Model) {
             is Task.Done -> if (!m.merged) Outcome(m) else Card {
                 Text("Uploaded to ${repo?.name.orEmpty()}", style = T.Heading.copy(color = C.AccentText))
                 Text(m.receipt, style = T.Body)
-                Text("It's on GitHub now. Nothing else to do.", style = T.Caption)
-                LinkRow("View on GitHub") { context.browse(t.url) }
+                m.after?.let { AfterRuns(it) }
+                LinkRow("View pull request") { context.browse(t.url) }
+                val run = m.after?.runs?.let { runs -> runs.firstOrNull { it.state != RunState.PASSED } ?: runs.firstOrNull() }
+                LinkRow(if (run != null) "View run" else "View Actions") { context.browse(run?.url ?: "https://github.com/${repo?.fullName}/actions") }
+                m.leftover?.let { LinkRow("Delete branch ${it.branch}", color = C.Danger) { m.deleteBranch() } }
+                m.leftoverNote?.let { Text(it, style = T.Caption) }
             }
             is Task.Failed -> Outcome(m)
         }
@@ -145,12 +150,46 @@ private fun Peek(m: Model, list: List<FilePreview>) {
             if (lines.isNotEmpty()) Column(Modifier.padding(top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.Bg).padding(12.dp)) {
                 lines.forEach {
                     val mono = T.Caption.copy(fontFamily = FontFamily.Monospace, color = if (it.tag == '-') C.Danger else C.Text)
-                    Text(if (marked) "${it.tag} ${it.text.take(200)}" else it.text.take(200), style = mono, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (marked) "${it.tag} ${it.text.take(200)}" else it.text.take(200), style = mono)
                 }
             }
         }
         if (list.any { it.diff != null }) LinkRow(if (list.any { it.replaces || it.previous != null }) "View changes" else "View the whole file") { m.open(Screen.CHANGES) }
     }
+}
+
+/** The branch a workflow file goes through, where the name came from, and a warning if it would not run there. */
+@Composable
+private fun BranchBox(m: Model) {
+    Spacer(Modifier.height(10.dp))
+    Field(m.branch, { m.typeBranch(it) }, "Branch name (blank: made for you)")
+    Spacer(Modifier.height(6.dp))
+    Text(m.branchSource, style = T.Caption)
+    if (m.branchInUse) Text("A branch named ${m.branch.trim()} already exists.", style = T.Body.copy(color = C.Danger))
+    m.otherBranch?.let {
+        Spacer(Modifier.height(8.dp))
+        Text("This workflow won't run from this branch push.", style = T.Strong.copy(color = C.Danger))
+        Spacer(Modifier.height(8.dp))
+        SmallButton("Use $it", Modifier.fillMaxWidth()) { m.useOtherBranch() }
+    }
+}
+
+/** What the merge started on the default branch. The merge itself already worked. */
+@Composable
+private fun AfterRuns(a: After) {
+    Spacer(Modifier.height(8.dp))
+    a.runs.take(5).forEach {
+        val how = when (it.state) { RunState.PASSED -> "passed"; RunState.FAILED -> "failed"; RunState.CANCELLED -> "was cancelled"; else -> "is still running" }
+        Text("${it.name} $how.", style = T.Strong.copy(color = if (it.state == RunState.FAILED) C.Danger else C.Text))
+    }
+    if (a.runs.isEmpty()) Text(
+        when (a.state) {
+            RunState.RUNNING -> "Checking what runs after the merge\u2026"
+            RunState.UNREAD -> "Couldn't read what ran after the merge."
+            else -> "No run seen after the merge so far."
+        }, style = T.Caption,
+    ) else if (a.state == RunState.UNREAD) Text("Couldn't read the latest on these runs.", style = T.Caption)
+    a.release?.let { Text("Release $it points at this commit.", style = T.Body) }
 }
 
 @Composable
@@ -160,12 +199,13 @@ private fun RecentUploads(m: Model) {
         m.recent.forEach { r ->
             Press(Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = Flat, onClick = { context.browse(r.url) }) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Glyph.CHECK, C.Accent, 16.dp)
+                    val dot = when (r.end) { End.MERGED -> C.Accent; End.FAILED -> C.Danger; else -> C.Muted }
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(dot))
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(r.file, style = T.Strong, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val time = DateUtils.formatDateTime(context, r.at, DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH)
-                        Text("${r.repo} \u00b7 $time", style = T.Caption)
+                        Text("${r.end.label} \u00b7 ${r.repo} \u00b7 $time", style = T.Caption)
                     }
                     Icon(Glyph.CHEVRON, size = 18.dp)
                 }
@@ -174,7 +214,16 @@ private fun RecentUploads(m: Model) {
     }
 }
 
-/** The three steps as one bar. The time shown is how long the last upload to this repository really took. */
+fun remaining(ms: Long): String {
+    val sec = (ms + 999) / 1000
+    return when {
+        ms <= 0 -> "Taking a bit longer than last time."
+        sec < 90 -> "About $sec sec left"
+        else -> "About ${(sec + 30) / 60} min left"
+    }
+}
+
+/** The three steps as one bar. The time left is estimated from the last upload to this repository. */
 @Composable
 private fun Progress(m: Model, t: Task.Running) {
     var spent by remember { mutableStateOf(m.elapsed()) }
@@ -199,8 +248,8 @@ private fun Progress(m: Model, t: Task.Running) {
         }
         Spacer(Modifier.height(10.dp))
         Text(t.message, style = T.Body)
-        val took = (m.expected + 999) / 1000
-        Text("${spent / 1000} sec so far" + if (m.expected > 0) ". Last upload here took $took sec." else ".", style = T.Caption)
+        // An estimate from the last upload to this repository. With none, only the step is shown.
+        if (m.expected > 0) Text(remaining(m.expected - spent), style = T.Caption)
         Spacer(Modifier.height(8.dp))
         val context = LocalContext.current
         Text(if (UploadService.canNotify(context)) "You can leave. A notification says when it's done." else "Notifications are off. Open RepoUpload to see how it ended.", style = T.Body)

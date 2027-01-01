@@ -145,6 +145,56 @@ class LogicTest {
         assertTrue(e.url!!.startsWith("https://github.com/me/demo/tree/repouploader/"))
     }
 
+    private fun after(runs: String, refs: MutableList<String> = mutableListOf()): After {
+        var clock = 0L
+        val gh = GitHub(Transport { req ->
+            refs += req.url
+            Res(200, when {
+                "/actions/runs" in req.url -> runs
+                "/releases?" in req.url -> """[{"draft":false,"tag_name":"v2","name":"Release two"}]"""
+                "/git/ref/tags/" in req.url -> """{"object":{"type":"tag","sha":"t1"}}"""
+                else -> """{"object":{"type":"commit","sha":"m1"}}"""
+            })
+        }) { "t" }
+        return Publisher(gh, { Session("t", null, 0, "me", 7, true) }, { emptyList() }, { clock += it }, { clock }).follow(repo, "m1", { true }) {}
+    }
+
+    private fun runList(vararg conclusion: String) = """{"total_count":${conclusion.size},"workflow_runs":[${conclusion.mapIndexed { i, c ->
+        """{"id":${i + 1},"name":"Publish","head_sha":"m1","head_branch":"main","event":"push","status":"completed","conclusion":"$c","html_url":"https://github.com/me/demo/actions/runs/${i + 1}"}"""
+    }.joinToString(",")}]}"""
+
+    @Test fun runsAfterTheMergeAreReportedAsTheyEnded() {
+        val passed = after(runList("success"))
+        assertEquals(RunState.PASSED, passed.state)
+        assertEquals("Release two", passed.release)
+        assertEquals(RunState.FAILED, after(runList("success", "failure")).state)
+        assertEquals(RunState.CANCELLED, after(runList("cancelled")).state)
+        assertEquals(RunState.NONE, after(runList()).state)
+        assertEquals(RunState.UNREAD, after("not json").state)
+    }
+
+    @Test fun aBranchWithNewCommitsIsKept() {
+        val sent = mutableListOf<String>()
+        var head = "h2"
+        val gh = GitHub(Transport { req ->
+            sent += req.method
+            Res(200, when {
+                req.url.endsWith("/repos/me/demo") -> """{"id":23,"full_name":"me/demo","default_branch":"main","private":false}"""
+                "/pulls/4" in req.url -> """{"merged":true}"""
+                "/git/ref/heads/" in req.url -> """{"object":{"sha":"$head"}}"""
+                else -> "[]"
+            })
+        }) { "t" }
+        val pub = Publisher(gh, { Session("t", null, 0, "me", 7, true) }, { emptyList() })
+        val u = Uploaded("", "https://github.com/me/demo/pull/4", repo, 4, "h1", "upload-x")
+        assertThrows(Stop::class.java) { pub.deleteBranch(u) }
+        assertTrue(sent.none { it == "DELETE" })
+        head = "h1"
+        pub.deleteBranch(u)
+        assertEquals("DELETE", sent.last())
+        assertThrows(Stop::class.java) { pub.deleteBranch(u.copy(branch = "main")) }
+    }
+
     private val yml = "name: P\non:\n  push:\n    branches: [upload-x]\njobs:\n  a:\n    runs-on: ubuntu-latest\n"
 
     @Test fun workflowFileRunsBeforeThePullRequestAndMergesOnlyWhenAsked() {
@@ -172,6 +222,14 @@ class LogicTest {
         assertEquals("upload-x", WorkflowFile.branch(yml, "main"))
         assertEquals("upload-x", WorkflowFile.branch("on:\n  push:\n    branches:\n      - 'upload-x' # c\njobs:\n", "main"))
         assertEquals(null, WorkflowFile.branch("on:\n  push:\n    branches: [main]\n", "main"))
+        // The default branch and patterns are set aside first; one plain name has to remain.
+        val two = "on:\n  push:\n    branches: [upload-dev5, main]\njobs:\n"
+        assertEquals("upload-dev5", WorkflowFile.branch(two, "main"))
+        assertEquals("upload-x", WorkflowFile.branch("on:\n  push:\n    branches: [main, 'release/**', upload-x]\njobs:\n", "main"))
+        assertEquals(null, WorkflowFile.branch("on:\n  push:\n    branches: [a, b, main]\njobs:\n", "main"))
+        assertEquals(null, WorkflowFile.branch("on:\n  push:\n    branches: [upload-x, '!main']\njobs:\n", "main"))
+        assertEquals(null, WorkflowFile.branch("# on a new branch named upload-x\non:\n  push:\njobs:\n", "main"))
+        assertEquals(null, WorkflowFile.branch("on:\n  push:\n    branches: [upload-x]\n    paths: ['src/**']\njobs:\n", "main", listOf(".github/workflows/p.yml")))
         assertThrows(Stop::class.java) { Paths.branch("a b", "main") }
         assertThrows(Stop::class.java) { Paths.branch("main", "main") }
     }

@@ -64,7 +64,10 @@ data class BlockedSettings(
 }
 
 /** One finished upload. */
-data class Recent(val file: String, val repo: String, val url: String, val at: Long)
+data class Recent(val file: String, val repo: String, val url: String, val at: Long, val end: End = End.MERGED)
+
+/** How an upload ended, as shown beside it. Entries saved before this existed were all merged. */
+enum class End(val label: String) { MERGED("Merged"), FAILED("Checks failed"), OPEN("Left open"), UNKNOWN("Unfinished") }
 
 /** Everything the app remembers. Sign-in and blocked words are encrypted. */
 class Store(context: Context, private val sealer: Sealer) {
@@ -114,11 +117,11 @@ class Store(context: Context, private val sealer: Sealer) {
     var recent: List<Recent>
         get() = try {
             val a = JSONArray(p.getString("recent", "[]"))
-            List(a.length()) { a.getJSONObject(it).let { o -> Recent(o.getString("f"), o.getString("r"), o.getString("u"), o.getLong("t")) } }
+            List(a.length()) { a.getJSONObject(it).let { o -> Recent(o.getString("f"), o.getString("r"), o.getString("u"), o.getLong("t"), End.entries.firstOrNull { it.name == o.optString("e") } ?: End.MERGED) } }
         } catch (e: Exception) { emptyList() }
         set(v) {
             val a = JSONArray()
-            v.forEach { a.put(JSONObject().put("f", it.file).put("r", it.repo).put("u", it.url).put("t", it.at)) }
+            v.forEach { a.put(JSONObject().put("f", it.file).put("r", it.repo).put("u", it.url).put("t", it.at).put("e", it.end.name)) }
             p.edit().putString("recent", a.toString()).apply()
         }
 

@@ -233,7 +233,8 @@ fun AppIcon(size: Dp) {
 }
 
 /**
- * One screen: header, scrolling column with 14dp gaps, optional button pinned to the bottom.
+ * One screen: header, content with 14dp gaps, optional main button. All of it scrolls together; on a short
+ * screen the button still rests at the bottom.
  * The scroll position is saved by the caller's state holder, so backing out returns to the same spot.
  */
 @Composable
@@ -241,23 +242,31 @@ fun Page(
     title: String,
     onBack: (() -> Unit)?,
     trailing: (@Composable () -> Unit)? = null,
-    pinned: (@Composable () -> Unit)? = null,
+    action: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().background(C.Bg).systemBarsPadding().imePadding()) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp).height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (onBack != null) HeaderTile(Glyph.BACK, "Back", onBack)
-            else AppIcon(40.dp)
-            Spacer(Modifier.width(8.dp))
-            Text(title, style = T.Screen, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            trailing?.invoke()
+    BoxWithConstraints(Modifier.fillMaxSize().background(C.Bg).systemBarsPadding().imePadding()) {
+        val screen = maxHeight
+        Column(Modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+            Column(Modifier.fillMaxWidth().heightIn(min = screen)) {
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp).height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (onBack != null) HeaderTile(Glyph.BACK, "Back", onBack)
+                    else AppIcon(40.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text(title, style = T.Screen, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    trailing?.invoke()
+                }
+                Column(
+                    Modifier.padding(start = 16.dp, end = 16.dp, bottom = if (action == null) 16.dp else 0.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    content = content,
+                )
+                if (action != null) {
+                    Spacer(Modifier.weight(1f))
+                    Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 16.dp)) { action() }
+                }
+            }
         }
-        Column(
-            Modifier.weight(1f).verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = if (pinned == null) 16.dp else 0.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            content = content,
-        )
-        if (pinned != null) Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 16.dp)) { pinned() }
     }
 }
 

@@ -1,3 +1,19 @@
+## RepoUploader 1.3
+
+### Added
+- A branch name field for workflow files, filled in from the file, with a warning if the workflow would not run.
+- After a merge: how the runs ended, links to the pull request and run, and a button to delete the upload branch.
+- A status on each recent upload.
+
+### Improved
+- The top bar and main button scroll with the page.
+- Time left while uploading, based on the last upload to that repository.
+- File previews wrap instead of cutting lines off.
+- A cleaner sign-out popup.
+
+### Fixed
+- Workflow files that also listed the main branch got a random branch name.
+
 ## RepoUploader 1.2
 
 Simpler uploading: share or open a file, pick the repository, tap Upload. Releases and running workflows were removed from the app.
