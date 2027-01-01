@@ -1,3 +1,8 @@
+## RepoUploader 1.3.1
+
+### Fixed
+- Android no longer offers RepoUpload as a way to open app install files (APKs). "Open with" now lists it for supported text file types only; anything else can still be sent with Share.
+
 ## RepoUploader 1.3
 
 ### Added

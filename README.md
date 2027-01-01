@@ -6,7 +6,7 @@ RepoUploader is an Android app for sending a file from your phone to one of your
 
 ## How it works
 
-**Share or open.** Send a file to RepoUploader from any app, or open it with RepoUploader.
+**Share or open.** Send a file to RepoUploader from any app, or open a supported text file type with RepoUploader.
 
 **Pick.** Choose which repository it goes to. Pin the ones you use most.
 

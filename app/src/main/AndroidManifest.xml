@@ -34,7 +34,18 @@
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="content" android:mimeType="*/*" />
+                <!-- Supported text types only (never octet-stream, which some apps report for APKs), so Android never asks about RepoUpload when an app is being installed. Sharing still takes any file. -->
+                <data android:scheme="content" />
+                <data android:mimeType="text/*" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/xml" />
+                <data android:mimeType="application/yaml" />
+                <data android:mimeType="application/x-yaml" />
+                <data android:mimeType="application/toml" />
+                <data android:mimeType="application/javascript" />
+                <data android:mimeType="application/x-sh" />
+                <data android:mimeType="application/x-patch" />
+                <data android:mimeType="application/x-diff" />
             </intent-filter>
         </activity>
         <service android:name=".UploadService" android:exported="false" android:foregroundServiceType="dataSync" />
