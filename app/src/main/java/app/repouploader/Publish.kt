@@ -1,5 +1,6 @@
 package app.repouploader
 
+import java.io.IOException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -16,7 +17,8 @@ data class Picked(val name: String, val file: File) {
 }
 
 /** Something that stops a publish, in words for the user. */
-open class Stop(message: String, val url: String? = null) : Exception(message)
+/** [lost] means the connection dropped, so how things ended on GitHub is not known. */
+open class Stop(message: String, val url: String? = null, val lost: Boolean = false) : Exception(message)
 
 class BranchTaken(name: String, url: String) : Stop("A branch named $name already exists. Pick another name.", url)
 class PreviewChanged(url: String? = null) : Stop("The repository changed after the preview. Check a fresh preview before publishing again.", url)
@@ -326,8 +328,8 @@ class Publisher(
         try {
             verifyBase(url)
             verifyPr(gh.get("$r/pulls/$number"))
-        } catch (e: Stop) { throw if (e.url != null) e else Stop(e.message!!, url) }
-        catch (e: Exception) { throw Stop("Could not recheck the pull request. Open it on GitHub.", url) }
+        } catch (e: Stop) { throw if (e.url != null) e else Stop(e.message!!, url, e.lost) }
+        catch (e: Exception) { throw Stop("Could not recheck the pull request. Open it on GitHub.", url, e is IOException) }
         return Uploaded("Checks passed. ${changed(repo, plan.base, head)}", url, repo, number, head, branch)
     }
 
@@ -392,13 +394,17 @@ class Publisher(
             if (pr.optString("state") != "open" || pr.getJSONObject("head").getString("sha") != u.head ||
                 base.getString("ref") != repo.defaultBranch || base.getJSONObject("repo").getLong("id") != repo.id)
                 throw Stop("The pull request changed since its checks passed. Look at it on GitHub.", u.url)
-        } catch (e: Stop) { throw Stop(e.message!!, u.url) }
-        catch (e: Exception) { throw Stop("Could not recheck the pull request. Open it on GitHub.", u.url) }
+        } catch (e: Stop) { throw Stop(e.message!!, u.url, e.lost) }
+        catch (e: Exception) { throw Stop("Could not recheck the pull request. Open it on GitHub.", u.url, e is IOException) }
         val done = try { gh.obj("PUT", "$path/merge", JSONObject().put("sha", u.head)) }
-            catch (e: Stop) { throw Stop(e.message!!, u.url) }
+            catch (e: Stop) { throw Stop(e.message!!, u.url, e.lost) }
             catch (e: Exception) {
                 val now = try { gh.get(path) } catch (_: Exception) { null }
-                if (now?.optBoolean("merged") != true) throw Stop("GitHub did not merge it. Open the pull request to see why.", u.url)
+                if (now?.optBoolean("merged") != true) {
+                    // With no answer to either question, the merge may still have landed.
+                    if (now == null || e is IOException) throw Stop("The merge could not be confirmed. Open the pull request to check.", u.url, true)
+                    throw Stop("GitHub did not merge it. Open the pull request to see why.", u.url)
+                }
                 mergeSha = now.optString("merge_commit_sha").ifEmpty { null }
                 return "Merged into ${repo.defaultBranch}."
             }
@@ -532,7 +538,7 @@ class Publisher(
         val started = now()
         var settled = 0
         val required = try { requiredChecks(repo) }
-            catch (e: Exception) { throw Stop("Could not read which checks this branch requires. The pull request is still open.", url) }
+            catch (e: Exception) { throw Stop("Could not read which checks this branch requires. The pull request is still open.", url, e is IOException) }
         while (now() - started < CHECK_LIMIT) {
             try {
                 val checks = checkPages("$r/commits/$sha/check-runs?filter=all", "check_runs")
@@ -566,7 +572,7 @@ class Publisher(
                 if (positive == 0 && !pending && elapsed >= NO_CHECKS_AFTER) throw Stop("No passing checks were found. The pull request is still open.", url)
                 progress(Step.CHECKS, if (positive == 0) "Waiting for checks to start" else "Waiting for checks")
             } catch (e: Stop) { throw e }
-            catch (e: Exception) { throw Stop("Could not verify all the checks. The pull request is still open.", url) }
+            catch (e: Exception) { throw Stop("Could not verify all the checks. The pull request is still open.", url, e is IOException) }
             pause(POLL)
         }
         throw Stop("The checks are still running. The pull request is still open.", url)

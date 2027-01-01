@@ -186,6 +186,28 @@ class ScreenTest {
         assertEquals(m.signInError, Screen.MAIN, m.screen)
     }
 
+    private fun publishWithDrops(drops: (String) -> Boolean): Model {
+        fake.existing = "one\ntwo\n"
+        val m = model(true)
+        share(m, "notes.md", "one\nTWO\n")
+        fake.drops = drops
+        m.publish()
+        repeat(4) { idle() }
+        return m
+    }
+
+    @Test fun aConnectionLostWhileWatchingChecksIsRecordedAsUnfinished() {
+        val m = publishWithDrops { it.endsWith("/check-runs") }
+        assertEquals(End.UNKNOWN, m.recent.first().end)
+    }
+
+    @Test fun aMergeThatCannotBeConfirmedIsRecordedAsUnfinished() {
+        var sent = false
+        val m = publishWithDrops { if (it.startsWith("PUT") && it.endsWith("/merge")) sent = true; sent }
+        assertTrue(sent)
+        assertEquals(End.UNKNOWN, m.recent.first().end)
+    }
+
     @Test fun aRepositoryRefreshKeepsTheWorkflowTarget() {
         val m = model(true)
         share(m, "publish-x.yml", "name: Publish\non:\n  push:\n    branches: [upload-x]\njobs:\n  a:\n    runs-on: ubuntu-latest\n")

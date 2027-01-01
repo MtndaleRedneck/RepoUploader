@@ -652,13 +652,14 @@ class Model(
         var failure: Exception? = null
         val names = names()
         val rulesAtTap = rulesRevision
+        var lost = false
         run({ progress ->
             val u = try { pub.upload(plan.copy(branch = named), { written = it }) { s, m -> progress(s, m) } }
                 catch (e: Exception) { failure = e; throw e }
             waiting = u
             progress(Step.MERGE, "Merging")
             val message = try { pub.merge(u).also { done = true } + " " + u.message.removePrefix("Checks passed. ") }
-                catch (e: Stop) { "Checks passed, but it was not merged. ${e.message}" }
+                catch (e: Stop) { lost = e.lost; if (e.lost) "Checks passed. ${e.message}" else "Checks passed, but it was not merged. ${e.message}" }
             message to u.url
         }, "View pull request", {
             merged = done; mergeable = if (done) null else waiting
@@ -667,13 +668,13 @@ class Model(
                 store.setDuration(plan.repo.fullName, took)
                 landed(plan.repo, waiting!!.url, ", in ${(took + 999) / 1000} sec")
                 merged(waiting!!, pub, epoch)
-            } else record(names, plan.repo, waiting!!.url, End.OPEN)
+            } else record(names, plan.repo, waiting!!.url, if (lost) End.UNKNOWN else End.OPEN)
         }, {
             // Only uploads that left something on GitHub are listed, and never the words that stopped one.
             val url = written
             if (url != null && rulesAtTap == rulesRevision) record(names, plan.repo, url,
                 // A lost connection leaves the result unknown, even when a pull request exists.
-                if (failure is ChecksFailed) End.FAILED else if ("/pull/" in url && failure !is IOException) End.OPEN else End.UNKNOWN)
+                if (failure is ChecksFailed) End.FAILED else if ("/pull/" in url && failure !is IOException && (failure as? Stop)?.lost != true) End.OPEN else End.UNKNOWN)
         })
     }
 
@@ -683,7 +684,13 @@ class Model(
         if (u.repo != repo) return
         val pub = publisher(generation, account, blocked)
         val epoch = generation
-        run({ progress -> progress(Step.MERGE, "Merging"); pub.merge(u) to u.url }, "View pull request", { mergeable = null; merged = true; landed(u.repo, u.url, ""); merged(u, pub, epoch) })
+        var lost = false
+        run({ progress ->
+            progress(Step.MERGE, "Merging")
+            try { pub.merge(u) to u.url } catch (e: Stop) { lost = e.lost; throw e }
+        }, "View pull request", { mergeable = null; merged = true; landed(u.repo, u.url, ""); merged(u, pub, epoch) }, {
+            if (lost) { recent = recent.map { if (it.url == u.url) it.copy(end = End.UNKNOWN) else it }; store.recent = recent }
+        })
     }
 
     /** After a merge: offer to delete the branch, and watch what the merge started without blocking the next upload. */

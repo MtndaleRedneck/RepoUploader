@@ -29,6 +29,7 @@ class FakeGitHub : Transport {
     var defaultBranch = "main"
     var onTokenRefresh: () -> Unit = {}
     var userDrops = 0
+    var drops: (String) -> Boolean = { false }
     var workflowPath = ".github/workflows/p.yml"
     /** How many times the run list is read before the uploaded workflow's own run shows. */
     var ownRunAfter = 0
@@ -42,6 +43,7 @@ class FakeGitHub : Transport {
         val path = req.url.substringAfter(".com").substringBefore('?')
         val key = "${req.method} $path"
         log += key
+        if (drops(key)) throw java.io.IOException("dropped")
         req.body?.let { bodies[key] = it }
         if (path == "/user" && userDrops > 0) { userDrops--; throw java.io.IOException("dropped") }
         fun ok(o: Any) = Res(200, o.toString())
